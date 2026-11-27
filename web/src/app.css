@@ -35,8 +35,11 @@
 	--ok: #059669;
 
 	--font-sans:
-		'IBM Plex Sans', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
-	--font-mono: 'IBM Plex Mono', ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo, monospace;
+		'IBM Plex Sans', 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI',
+		'PingFang SC', 'Microsoft YaHei', 'Noto Sans CJK SC', sans-serif;
+	--font-mono:
+		'IBM Plex Mono', ui-monospace, 'SF Mono', 'JetBrains Mono', Menlo,
+		'PingFang SC', 'Microsoft YaHei', monospace;
 
 	--radius: 3px;
 	color-scheme: light;

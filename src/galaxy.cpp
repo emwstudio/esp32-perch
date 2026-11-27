@@ -1,8 +1,10 @@
 // See galaxy.h.
 #include "galaxy.h"
 
-#include <M5Unified.h>
+#include <Arduino.h>
 #include <math.h>
+
+#include "display.h"
 #include <string.h>
 
 #include "chorus.h"
@@ -14,7 +16,7 @@
 //
 // A camera inside the corpus, following whichever bird is singing.
 //
-// The band is 310 x 147 px. That is the whole design constraint and the two
+// The original band was 310 x 147 px; this port scales it to 454 x 232. The two
 // versions before this one both broke it:
 //
 //   the whole corpus, static   12724 marks accumulated into a brightness buffer.
@@ -55,7 +57,7 @@
 // being sung on the spectrogram's own log axis, its weight is the envelope, and its
 // hue is the individual — the same hue the sweep would have given it.
 //
-// The devices are the parent project's own, scaled to a 320 px panel:
+// The devices are the parent project's own, scaled from the original 320 px panel:
 //
 //   Framing.svelte   flies the camera to a phrase and holds it framed, because
 //                    "it is highlighted somewhere behind you" is not a way to find
@@ -119,11 +121,10 @@
 
 // Pixels per layout unit at the target's depth.
 //
-// Set so that *activity owns the screen*. A song is one to two layout units of
-// gesture, and this band is 310 x 147, so anything under about 140 leaves the thing
-// you are meant to be watching as a small squiggle in a large dark rectangle — which
-// is what it was at 78 and still was at 100. Long songs now run off the frame, which
-// is fine: the camera holds the head, and the head is the part worth seeing.
+// Base pixels per layout unit at the target's depth. galaxyInit scales this and
+// the pixel-sized marks by min(w/310, h/147), preserving the original composition
+// while activity owns the larger 454 x 232 band. The camera keeps the head in view
+// and eases back as a long gesture grows.
 #define ZOOM 145.0f
 
 // The band has more room across than down. Mild, unlike the 2x this needed when it
@@ -289,10 +290,13 @@ struct Strike {
 static Strike s_strike[STRIKES];
 
 
-static M5Canvas s_canvas(&M5.Display);
+static PsramCanvas* s_canvas = nullptr;
 static bool s_ready = false;
 
 static int s_x = 0, s_y = 0, s_w = 0, s_h = 0;
+static float s_pixelScale = 1.0f;
+static int s_strikeDash = 2;
+static int s_strikeGap = 7;
 static uint16_t s_frame = 0;
 
 // Where the camera is looking and how far back it is.
@@ -328,9 +332,9 @@ static inline float hash01(uint32_t n, uint32_t salt) {
 static inline uint16_t dimColour(uint16_t c, float amp) {
     if (amp <= 0.0f) return 0;
     if (amp > 1.0f) amp = 1.0f;
-    return M5.Display.color565((uint8_t)(((c >> 11) & 0x1F) * (255.0f / 31.0f) * amp),
-                               (uint8_t)(((c >> 5) & 0x3F) * (255.0f / 63.0f) * amp),
-                               (uint8_t)((c & 0x1F) * (255.0f / 31.0f) * amp));
+    return rgb565((uint8_t)(((c >> 11) & 0x1F) * (255.0f / 31.0f) * amp),
+                  (uint8_t)(((c >> 5) & 0x3F) * (255.0f / 63.0f) * amp),
+                  (uint8_t)((c & 0x1F) * (255.0f / 31.0f) * amp));
 }
 
 /** The log pitch axis the spectrogram uses: 250 Hz .. 10 kHz -> 0..1. */
@@ -362,8 +366,8 @@ static inline void project(float x, float y, float z, float& outX, float& outY,
     if (denom < 0.25f) denom = 0.25f;
     const float k = CAM_F / denom;
 
-    outX = (float)s_w * 0.5f + x1 * ZOOM * STRETCH_X * k;
-    outY = (float)s_h * 0.5f - y2 * ZOOM * k;
+    outX = (float)s_w * 0.5f + x1 * ZOOM * s_pixelScale * STRETCH_X * k;
+    outY = (float)s_h * 0.5f - y2 * ZOOM * s_pixelScale * k;
     outK = k;
 }
 
@@ -457,19 +461,25 @@ void galaxyInit(int x, int y, int w, int h) {
     s_y = y;
     s_w = w;
     s_h = h;
+    s_pixelScale = fminf((float)w / 310.0f, (float)h / 147.0f);
+    s_strikeDash = (int)lroundf(2.0f * s_pixelScale);
+    s_strikeGap = (int)lroundf(7.0f * s_pixelScale);
+    if (s_strikeDash < 1) s_strikeDash = 1;
+    if (s_strikeGap < 1) s_strikeGap = 1;
 
-    // DRAM, not PSRAM: this is redrawn and pushed every frame, and PSRAM would pay
-    // for the size with the bandwidth. If it will not fit, galaxyFrame() becomes a
-    // no-op rather than a crash — the band stays black and everything else on the
-    // screen still works.
-    s_canvas.setPsram(false);
-    s_canvas.setColorDepth(16);
-    s_ready = s_canvas.createSprite(s_w, s_h) != nullptr;
+    // The native 480x480 layout needs a canvas larger than the original board's
+    // internal RAM budget. Allocate it from the ESP32-S3R8's octal PSRAM.
+    s_canvas = new PsramCanvas(s_w, s_h, s_x, s_y);
+    s_ready = s_canvas && s_canvas->begin();
+    if (!s_ready) {
+        delete s_canvas;
+        s_canvas = nullptr;
+    }
     // Say so either way. A silently black band is the kind of symptom that gets
     // blamed on the drawing code for an hour before anyone checks the heap.
-    Serial.printf("galaxy: %dx%d canvas (%d bytes) %s, %u bytes of heap free\n", s_w, s_h,
+    Serial.printf("galaxy: %dx%d canvas (%d bytes) %s, %u heap / %u PSRAM free\n", s_w, s_h,
                   s_w * s_h * 2, s_ready ? "ok" : "FAILED — band stays black",
-                  (unsigned)ESP.getFreeHeap());
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
 
     galaxyReset();
 }
@@ -489,8 +499,8 @@ void galaxyReset() {
     s_camX = s_camY = s_camZ = 0.0f;
     s_camDist = CAM_DIST_IDLE;
     if (s_ready) {
-        s_canvas.fillSprite(TFT_BLACK);
-        s_canvas.pushSprite(s_x, s_y);
+        s_canvas->fillScreen(RGB565_BLACK);
+        s_canvas->flush();
     }
 }
 
@@ -663,7 +673,7 @@ void galaxyFrame() {
         s_camDist += (CAM_DIST_IDLE - s_camDist) * DOLLY_EASE;
     }
 
-    s_canvas.fillSprite(TFT_BLACK);
+    s_canvas->fillScreen(RGB565_BLACK);
 
     // ---- draw: the strikes ---------------------------------------------------
     // Three axis-aligned rules through each live strike. The rules are world axes, so
@@ -714,16 +724,16 @@ void galaxyFrame() {
 
             // Dashed, from the bird outward both ways, until it is off the band.
             for (int side = -1; side <= 1; side += 2) {
-                for (float d = 0; d < reachPx; d += (float)(STRIKE_DASH + STRIKE_GAP)) {
+                for (float d = 0; d < reachPx; d += (float)(s_strikeDash + s_strikeGap)) {
                     const float x0 = cx + dx * d * (float)side;
                     const float y0 = cy + dy * d * (float)side;
                     if (x0 < -8.0f || y0 < -8.0f || x0 > (float)s_w + 8.0f
                         || y0 > (float)s_h + 8.0f) {
                         break;  // left the frame; the rest of this side is off-screen
                     }
-                    const float x1 = cx + dx * (d + (float)STRIKE_DASH) * (float)side;
-                    const float y1 = cy + dy * (d + (float)STRIKE_DASH) * (float)side;
-                    s_canvas.drawLine((int)x0, (int)y0, (int)x1, (int)y1, c);
+                    const float x1 = cx + dx * (d + (float)s_strikeDash) * (float)side;
+                    const float y1 = cy + dy * (d + (float)s_strikeDash) * (float)side;
+                    s_canvas->drawLine((int)x0, (int)y0, (int)x1, (int)y1, c);
                 }
             }
         }
@@ -758,16 +768,17 @@ void galaxyFrame() {
             const float fade = 1.0f - (float)age / (float)TRAIL_LEN;
             const float env = (float)tr.env[k] * (1.0f / 255.0f);
             const uint16_t c = uiVoiceColor((uint8_t)tag, fade * fade, all);
-            float r = (DOT_R_QUIET + (DOT_R_LOUD - DOT_R_QUIET) * env) * fade * persp;
+            float r = (DOT_R_QUIET + (DOT_R_LOUD - DOT_R_QUIET) * env)
+                      * s_pixelScale * fade * persp;
             if (r < 0.35f) r = 0.35f;
 
             if (havePrev && !tr.brk[k]) {
                 // One dot stretched into the next: a wedge with its own radius at
                 // each end. This is the whole reason a song reads as beads on a
                 // thread rather than as a wire of constant weight.
-                s_canvas.drawWedgeLine((int)prevX, (int)prevY, (int)X, (int)Y, prevR, r, c);
+                s_canvas->drawWedgeLine((int)prevX, (int)prevY, (int)X, (int)Y, prevR, r, c);
             } else {
-                s_canvas.drawSpot((int)X, (int)Y, r, c);
+                s_canvas->drawSpot((int)X, (int)Y, r, c);
             }
             prevX = X;
             prevY = Y;
@@ -778,11 +789,11 @@ void galaxyFrame() {
             // Halo first, largest and faintest, so the rings land under the bead.
             if (i == tr.n - 1 && age < 2) {
                 for (int ring = HALO_RINGS; ring >= 1; ring--) {
-                    const float hr = BEAD_R * persp * (1.0f + HALO_STEP * (float)ring);
-                    s_canvas.drawSpot((int)X, (int)Y, hr,
+                    const float hr = BEAD_R * s_pixelScale * persp * (1.0f + HALO_STEP * (float)ring);
+                    s_canvas->drawSpot((int)X, (int)Y, hr,
                                       dimColour(c, HALO_AMP / (float)ring));
                 }
-                s_canvas.drawSpot((int)X, (int)Y, BEAD_R * persp, c);
+                s_canvas->drawSpot((int)X, (int)Y, BEAD_R * s_pixelScale * persp, c);
             }
         }
 
@@ -791,5 +802,5 @@ void galaxyFrame() {
         if (!alive) tr.n = 0;
     }
 
-    s_canvas.pushSprite(s_x, s_y);
+    s_canvas->flush();
 }

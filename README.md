@@ -1,282 +1,228 @@
-<p align="center">
-  <img src="web/static/og-card.png" alt="Lyrebird for M5Stack — 2423 species, 12724 syllables, 2442 songs, flashed from the browser" width="820">
-</p>
+# esp32-perch｜ESP32 鸟叫合成器
 
-<h1 align="center">Lyrebird — M5Stack Fire &amp; CoreS3</h1>
+> 用一块微雪 ESP32-S3 开发板，实时合成 **2423 种鸟叫**。
+> 不直接播放录音，而是根据鸟类鸣管物理模型生成声音，并配有完整中文界面。
 
-<p align="center">
-  <b>A pocket dawn chorus.</b> 2423 songbird species, synthesized on the device by a physical
-  model of the avian syrinx.<br>No samples, no SD card, no network.
-</p>
+[观看 Demo](#demo-演示) · [功能亮点](#功能亮点) · [工作原理](#工作原理) · [快速开始](#快速开始) · [构建与验证](#构建与验证)
 
-<p align="center">
-  <a href="https://m5lyrebird.variable.gallery">Flash it from the browser</a> ·
-  <a href="#flashing">Flashing</a> ·
-  <a href="#controls">Controls</a> ·
-  <a href="#the-galaxy--the-pages-cloud-and-the-boards-arms">The picture</a> ·
-  <a href="#technical-notes">Technical notes</a> ·
-  <a href="HANDOFF.md">HANDOFF</a>
-</p>
+## Demo 演示
 
-<p align="center">
-  <img alt="M5Stack Fire (ESP32)" src="https://img.shields.io/badge/M5Stack_Fire-ESP32-111?style=flat-square">
-  <img alt="M5Stack CoreS3 (ESP32-S3)" src="https://img.shields.io/badge/M5Stack_CoreS3-ESP32--S3-111?style=flat-square">
-  <img alt="2423 species" src="https://img.shields.io/badge/corpus-2423_species_·_12724_syllables-5b3fd6?style=flat-square">
-  <img alt="Licence CC BY-NC-SA 4.0" src="https://img.shields.io/badge/licence-CC_BY--NC--SA_4.0-5b3fd6?style=flat-square">
-</p>
+[![esp32-perch 实机演示](docs/demo-poster.jpg)](docs/demo.mp4)
 
----
+**[点击封面观看 Demo（约 14 秒，含声音）](docs/demo.mp4)**
 
-<p align="center">
-  <a href="web/static/lyrebird-boards.mp4">
-    <img src="web/static/lyrebird-boards-poster.jpg" alt="A red M5Stack Fire and a grey CoreS3 side by side on a desk, both showing ALL BIRDS and a thread of pale dots on a dark band" width="760">
-  </a>
-  <br>
-  <sub><b><a href="web/static/lyrebird-boards.mp4">▶ 28 seconds of both boards, with sound</a></b>
-  — the Fire on the left with its three buttons, the CoreS3 on the right with the same three
-  as touch zones. Nothing in this clip is a render.</sub>
-</p>
+视频展示了设备实时合成鸟叫、中文界面和触摸操作。演示声音来自设备实时合成，不是预置的鸟叫录音。
 
-The device boots into **all birds**: a rolling sample of twelve species, two individuals of
-each, arriving as a Poisson process, with a 25 % chance a conspecific answers. The sample
-turns over about every four minutes, so the slot is a tour of the corpus rather than a fixed
-dozen. Stepping the dial takes you down to one species at a time.
+## 功能亮点
 
-Both boards put a camera inside the corpus, close in, and follow whoever is singing. A song
-draws itself as a thread of stretched dots — fat where the note is loud, pinched where it is
-quiet, with a haloed bead at the note being sung right now — and a cross of very faint
-dashed rules is struck through the singing bird and runs off every edge of the screen. When
-another bird takes over, the camera pans across and dollies in. Nothing is drawn for a
-bird until it sings, so the screen shows only what is happening and goes black when
-nothing is.
+- **2423 种鸟类**：包含 12724 个音节和 2442 首鸣唱，全部鸟名已中文化。
+- **群鸟合唱与单鸟模式**：开局自动轮换多种鸟类，也可以逐个选择想听的品种。
+- **合唱 / 独奏**：单鸟位置支持四只鸟相互应答，或一只鸟连续鸣唱。
+- **中文界面**：标题、鸟名、音量、模式、暂停及关机提示均为简体中文。
+- **动态可视化**：星图轨迹随鸣叫包络变化，镜头跟随当前发声的鸟。
+- **本地合成**：声音不依赖网络，设备中不存放鸟叫音频样本。
+- **中文烧录页**：通过 Web Serial 安装固件，自动识别目标开发板。
+- **自动关机**：暂停约 60 秒后关闭音频、屏幕和电源。
 
-<p align="center">
-  <img src="docs/band-preview.png" alt="Two birds mid-song: threads of beads on black, with dashed rules struck through the singing bird" width="620">
-  <br>
-  <sub>Two birds mid-song, at 310 × 147 px. Drawn by <code>tools/preview_galaxy.py</code> on a
-  desktop, colour quantised to the panel's 5/6/5 bits — <b>not a photograph of hardware.</b></sub>
-</p>
+## 工作原理
 
-The sweeping spectrogram is still in the tree, and it is what you get with
-`LYREBIRD_UI_GALAXY` at 0 — every active voice plotted at its pitch on a log axis, contours
-drawing themselves as the notes play — because it answers a question the arms do not. Both
-boards ship with the flag at 1.
+Lyrebird 不是一台录音播放器，而是一台物理建模合成器。
 
-Every piece of text is in one block at the top — name, then mode, then load, with volume as
-the block's bottom edge — so the picture gets the rest of the screen.
+1. 上游项目分析真实鸟叫，提取音高、时长、起音、声音强弱变化、颤音等参数。
+2. 原始录音只用于分析，不作为音频样本打包进设备。
+3. ESP32 使用 **Mindlin–Laje 鸟类鸣管振荡器**和音高跟踪声道模型，实时计算每一个音符。
+4. 调度器按照不同鸟类的鸣叫序列组织合唱、应答和独奏，并为每只鸟加入细微的音高、节奏和响度差异。
 
-Paused for a minute and the board turns itself off. On the Fire, note that the red button
-shuts down on **two short presses**, not a long one, and only on battery: M5Unified
-programs the IP5306 that way. See HANDOFF.md.
+设备中的 TF 卡用于存放**中文字体及其许可证**，不用于存放鸟叫音频。
 
-This is an embedded port of the [Lyrebird](https://github.com/sha5b/Lyrebird) web app's
-synth engine (`app/src/lib/audio/worklets/syrinx-processor.js`) and chorus logic
-(`app/src/lib/audio/engine.ts`, `individual.ts`). The webflasher stack is copied from
-[CYD-Physarum](https://github.com/sha5b/CYD-Physarum).
+本项目移植自 [sha5b/M5Stack-Lyrebird](https://github.com/sha5b/M5Stack-Lyrebird)，
+上游基线为 `9e213a6a8a26f7b67444b732f2d28b52a0f24a46`。本仓库针对
+**Waveshare ESP32-S3-Touch-AMOLED-2.16** 重新适配显示、触摸、音频和电源驱动，
+不包含 M5Stack Fire、CoreS3 或 M5Unified。
 
-## Controls
+## 硬件
 
-| Button | Short press | Hold |
-|--------|-------------|------|
-| A      | previous position on the dial | volume down |
-| B      | chorus ↔ solo | pause / resume |
-| C      | next position on the dial | volume up |
+| 部件 | 型号 / 参数 |
+| --- | --- |
+| 主控 | ESP32-S3R8，240 MHz，8 MB 八线 PSRAM，16 MB 闪存 |
+| 屏幕 | 2.16 英寸 CO5300 AMOLED，480 × 480，QSPI |
+| 触摸 | CST9220 电容触摸，I²C |
+| 音频 | ES8311 编解码器与扬声器功放，I²S / I²C |
+| 电源 | AXP2101 电源管理 |
+| 存储 | TF 卡，保存中文字体及许可证 |
 
-A and C step one dial of `SPECIES_COUNT + 1` positions, and it wraps:
+TF 使用 SPI2（SCK 2、MISO 3、MOSI 1、CS 41），AMOLED 使用 SPI3。
 
-| Position | What sings |
-|----------|------------|
-| 1 | **all birds** — a rolling 12-species sample, 2 individuals each, ~34 songs/min. Boots here. |
-| 2 – 2424 | one species, roster of 4 individuals |
+## 操作说明
 
-On the CoreS3 there are no physical buttons — the same three are touch zones
-drawn along the bottom of the screen, labelled with both actions.
+屏幕底部从左到右是“上一只、模式、下一只”三个触摸区域：
 
-B toggles **chorus** (the roster answering each other, ~12 songs/min) against **solo**
-(one bird, that species' songs back to back). Position 1 is a chorus by definition, so B
-does nothing there.
+| 区域 | 短按 | 长按 |
+| --- | --- | --- |
+| 上一只（A） | 上一个位置 | 每次降低 2% 音量 |
+| 模式（B） | 单一鸟类时切换合唱 / 独奏 | 暂停 / 恢复 |
+| 下一只（C） | 下一个位置 | 每次提高 2% 音量 |
 
-The dial steps one position per press and has no search, so a named species deep in the
-corpus is not reachable by hand. What is reachable is the all-birds slot, which brings the
-corpus past you on its own.
+共有 **2424 个循环位置**：
 
-## Flashing
+- 第 1 位是**群鸟合唱**：从 12 种鸟类中各选两只，定期轮换，约每分钟 34 首。
+- 第 2–2424 位各对应一种鸟类，由四只鸟演唱。
+- 群鸟合唱位置本身就是合唱，因此短按“模式”无效。
 
-### From the browser
+当前默认音量为 **0%**，试听时请长按“下一只”逐步提高音量。
 
-**[m5lyrebird.variable.gallery](https://m5lyrebird.variable.gallery)** — plug the board in
-and click through. Chrome, Edge or Opera only, because it needs Web Serial. To run the same
-page locally: `cd web && npm install && npm run dev`.
+暂停一分钟后，设备会关闭音频、屏幕并请求 AXP2101 关机。如果关机调用返回，
+下一次触摸只唤醒屏幕，仍保持暂停；如果电源已经切断，下次冷启动会回到群鸟合唱。
 
-The page flashes the merged images in `web/static/firmware/`, which are **not** a product
-of `pio run` — `./scripts/build-firmware.sh` writes them. So a firmware change is not on
-the page until that script has run, and a successful `pio run` proves nothing about what
-the page will install. Check the timestamps before believing a symptom.
+## 快速开始
 
-- **Fire**: connect the cable and click through. The board resets itself into its
-  bootloader over the cable; the screen blanking a few times is that, not a fault.
-- **CoreS3**: put it into download mode *first* — hold the side reset button for
-  2–3 s until the green LED lights, then release — and pick the
-  `USB JTAG/serial debug unit` entry. It has no UART bridge, so resetting it into
-  the ROM swaps one USB device for another and the browser loses the port it was
-  given. This is needed **only the first time**: Lyrebird uses the chip's own
-  USB-Serial-JTAG, whose identity survives a reset, so afterwards it reflashes
-  from the browser like any other board.
-
-### From the command line
+### 1. 获取项目
 
 ```bash
-pio run -e m5stack-fire   -t upload
-pio run -e m5stack-cores3 -t upload
+git clone https://github.com/emwstudio/esp32-perch.git
+cd esp32-perch
 ```
 
-or with the merged images:
+### 2. 烧录固件
+
+可以使用项目内的中文 Web Serial 页面：
+
+```bash
+cd web
+npm install
+npm run dev
+```
+
+在 Chrome、Edge 或 Opera 中打开终端给出的本地地址，按页面提示安装。
+
+也可以用 esptool 直接烧录仓库中的合并镜像：
+
+```bash
+esptool.py --chip esp32s3 write_flash 0x0 \
+  web/static/firmware/lyrebird-waveshare-amoled-2-16.bin
+```
+
+进入下载模式：**按住 BOOT，重新插拔 USB 或重新上电，然后松开 BOOT**。
+选择 `USB JTAG/serial debug unit` 端口。正常使用设备时不要按住 BOOT。
+
+### 3. 写入中文字体
+
+字体和 OFL 许可证已随项目提供，无需读卡器，也不需要重新格式化 TF 卡。
+
+先将 TF 卡插入开发板，把 `platformio.ini` 中的 `LYREBIRD_FONT_UPLOAD` 设为 `1`
+并烧录，然后运行：
+
+```bash
+.venv/bin/python tools/push_font.py --port /dev/cu.usbmodem3101
+```
+
+工具会将 `assets/fonts/NotoSansSC.ttf` 和 `OFL.txt` 写入 TF 卡根目录，
+并逐块及全文件校验 CRC32。看到两条 `verified` 后，将 `LYREBIRD_FONT_UPLOAD`
+改回 `0`，再烧录正常固件。其他系统请替换为实际串口。
+
+## 从源码构建
+
+工具链固定为 pioarduino `55.03.311`（Arduino-ESP32 3.3.11 / IDF 5.5.5），
+需要 Python 3.10–3.14；Node.js 20 或更新版本用于烧录网页。
+
+已安装兼容版本的 PlatformIO 时：
+
+```bash
+pio run -e waveshare-amoled-2-16
+pio run -e waveshare-amoled-2-16 -t upload
+```
+
+在 macOS 或 Linux 上使用项目内独立环境：
+
+```bash
+python3.14 -m venv .venv
+.venv/bin/python -m pip install 'platformio==6.2.0'
+.venv/bin/python -m pip install \
+  'bitstring!=4.2.0,>=3.1.6' 'cryptography>=43.0.0' 'pyserial>=3.3' \
+  'reedsolo<1.8,>=1.5.3' 'PyYAML>=5.1' intelhex 'rich_click<2' 'click<9'
+.venv/bin/pio run -e waveshare-amoled-2-16
+.venv/bin/pio run -e waveshare-amoled-2-16 -t upload
+```
+
+构建合并镜像和网页烧录清单：
 
 ```bash
 ./scripts/build-firmware.sh
-esptool.py --chip esp32   write_flash 0x0 web/static/firmware/lyrebird-fire.bin
-esptool.py --chip esp32s3 write_flash 0x0 web/static/firmware/lyrebird-cores3.bin
 ```
 
-## Layout
-
-```
-platformio.ini            envs m5stack-fire (ESP32) and m5stack-cores3 (ESP32-S3),
-                          both on M5Unified
-partitions.csv            factory-only, 3 MB app, no OTA
-assets/                   vendored Lyrebird authored inventory + calibration JSON
-                          (CC BY-NC-SA 4.0). The shipped corpus is generated from the
-                          parent repo — see "Technical notes"
-tools/generate_assets.py  JSON -> include/bird_data.h + include/calibration.h
-tools/generate_galaxy.py  include/bird_data.h -> web/src/lib/corpus.ts +
-                          include/galaxy_data.h, one layout for both screens
-tools/preview_galaxy.py   draws the band to a PNG on this machine
-tools/verify_syrinx.py    host check of the synth's shortcuts against the closed forms
-tools/make_og_card.py     web/static/og-card.png, with the figures read out of the
-                          generated headers so the card cannot drift
-include/, src/            firmware: syrinx synth, chorus, UI, the band both boards
-                          draw (galaxy.cpp), and one audio backend per board
-                          (audio_dac.cpp / audio_spk.cpp)
-scripts/build-firmware.sh merged 0x0 image + manifest into web/static/firmware/
-web/                      SvelteKit + esptool-js webflasher (from CYD-Physarum)
-web/src/lib/galaxy.ts     the page's backdrop: the corpus as a point cloud
-web/src/lib/seo/          title, card, JSON-LD graph, og:video; robots.txt,
-                          sitemap.xml and llms.txt sit in web/static/ beside the icons
-web/static/lyrebird-boards.mp4
-                          28 s of both boards running, with sound — plus its poster
-                          and a caption track. The page's hero and this file's
-docs/band-preview.png     what the band looks like, from preview_galaxy.py
-```
-
-## The galaxy — the page's cloud and the board's arms
-
-CYD-Physarum's flasher runs the same simulation its panel runs. The equivalent here could
-not be the spectrogram: that is a picture of one moment, and page-sized it is a strip of
-noise. So both screens borrow the parent project's *other* picture — the corpus arranged in
-space, every one of the 12724 syllables with a place of its own.
-
-`tools/generate_galaxy.py` reads `include/bird_data.h`, the same header the firmware sings
-from, and works that arrangement out **once**, into two files:
+## 构建与验证
 
 ```bash
-python3 tools/generate_galaxy.py   # after generate_assets.py
+python3 tools/verify_syrinx.py
+python3 tools/verify_bird_names.py
+python3 tools/verify_font_cache.py
+python3 tools/verify_chinese_text.py
+python3 tools/verify_ui_readouts.py
+./scripts/build-firmware.sh
+
+cd web
+npm run check
+npm run build
 ```
 
-| | |
-|---|---|
-| `web/src/lib/corpus.ts` | for the page's backdrop, base64, 54 KB packed |
-| `include/galaxy_data.h` | for the board's arms, PROGMEM, 54 KB of flash |
+当前已验证：
 
-Positions rather than features, computed in the generator, so the board and the page
-cannot disagree about where a syllable is. (It also *could* not be kept in step by hand:
-the mixing hash reads well in JavaScript and is not reproducible there, because
-`h * 0x2545f491` overflows the 53 bits a double holds exactly.) Every species gets an
-island on a Fibonacci sphere; inside it, pitch, duration and contour sweep place the mark.
+- 全部 12724 个音节的合成器校验通过。
+- 2423 个中文鸟名完整，名称与声音数据顺序一致。
+- 中文字体缓存、标题排版、音量与 DSP 读数、按钮边框和触摸热区校验通过。
+- 目标板的显示、触摸、实际鸟鸣、中文字体、CLI 刷写及 Web Serial 安装均已实测。
+- 主机生成 454 × 232 星图预览，动画帧缓冲使用 210656 字节 PSRAM。
 
-The two renderers then draw different things, because a page and a 310 × 147 band are not
-the same problem. On paper ([galaxy.ts](web/src/lib/galaxy.ts)) the whole corpus is there —
-12724 marks in graphite at low alpha, depth darkening them, three islands answering at a
-time in `--signal`. On the band ([galaxy.cpp](src/galaxy.cpp)) drawing the corpus was tried
-three times — whole, then as a faint bed, then as the roster of two dozen birds — and every
-version had the same fault in a smaller form: at that size the marks are a texture, and the
-bird actually singing is four pixels lost inside it. So the band keeps only what a small
-screen can hold at a size worth seeing: the song as a thread of beads whose weight is its
-envelope, the cross of dashed rules struck through it, and a camera that goes to whoever is
-singing. Nothing else — a fourth version added a faint world-space lattice under all of it,
-to give the camera something static to move against, and that went the same way as the
-roster did.
+暂停静音、恢复爆音、电池供电和多指触控仍待专项验证，详见 [HANDOFF.md](HANDOFF.md)。
 
-`prefers-reduced-motion` draws one static frame on the page. `tools/preview_galaxy.py`
-re-implements the arm model on the host and writes a PNG, which is how `GROW`, `ZOOM` and
-`TWIST_RATE` were chosen without reflashing anything — `GROW` at its first value made every
-song a 15 px scribble, `TWIST_RATE` closed each arm into a loop, and `ZOOM` left the song a
-squiggle in a large dark rectangle.
+## 目录结构
 
-## Technical notes
+```text
+assets/                 字体、许可证、合成器校准数据
+docs/                  Demo 视频、封面和星图预览
+include/               鸟类、中文鸟名、显示、电源及板级配置
+src/                   合成器、调度、中文界面、显示、触摸和音频驱动
+tools/                 数据生成、字体写入、预览与验证工具
+web/                   中文 Web Serial 烧录页
+partitions.csv         应用分区
+platformio.ini         目标板构建配置
+```
 
-- Boards: the Fire is an ESP32, the CoreS3 an ESP32-S3. Different architectures,
-  so two binaries; the flasher reads the chip off the board and picks. Everything
-  except the audio backend is shared. M5Unified covers both, including the
-  CoreS3's AW88298 amplifier bring-up and the bezel touch strip it presents as
-  BtnA/B/C — which is why the button code has no board case in it.
-- Audio (Fire): I2S0 built-in DAC mode, DMA-paced at 22050 Hz. The Fire's speaker amp
-  hangs off DAC1 = GPIO25, which is the I2S "left" DAC channel. (The part is analog-in —
-  M5Unified has this board as `use_dac = true, pin_data_out = GPIO_NUM_25`. It is not the
-  NS4168 earlier comments named; that is an I2S part.) The DAC
-  reads the MSB of each 16-bit DMA slot, unsigned — mid-level is 0x8000. When
-  paused, the DAC is disabled to keep the amp silent. 8 bits is a hard -48 dB
-  noise floor, so the output is rounded with TPDF dither and first-order noise
-  shaping — and gated off entirely over digital silence, because dither with no
-  signal under it is just hiss.
-- Audio (CoreS3): 16-bit PCM into M5Unified's Speaker, which owns the I2S and the
-  AW88298's I2C setup. No DAC on the ESP32-S3, so none of the 8-bit machinery
-  above applies.
-- Synth: float32 port of the browser worklet. Envelope path, timbre classes
-  (pure/reed/buzz), attack/hold, AM, vibrato, harmonic band, and the detuned
-  second syringeal side (`two`). The respiration, two-voice coupling, formant,
-  noise, rough and fricative paths are not ported — no authored syllable uses them.
-  8 voices max, 16–64 Euler substeps per sample.
-- Synth CPU: the calibration tables are indexed arithmetically rather than searched.
-  `CAL_INV_F0_GRID` is geometric, `CAL_PRESSURE_GRID` uniform, and `CAL_BETA_GRID`
-  uniform in three runs, so `betaForF0` and `ampPP` are O(1) per sample instead of a
-  192-entry binary search plus an ~85-step linear scan. The envelope and the AM
-  oscillator are incremental, and the pitch contour moves to a 32-sample control block
-  with a per-sample ramp. There is no libm call left in the sample loop. See the header
-  comment in `src/syrinx.cpp` for why: the old cost overran the I2S DMA, and a late DMA
-  buffer is an audible click.
-- Verification: `python3 tools/verify_syrinx.py` checks the synth's control-rate and
-  incremental paths against the closed forms they replaced — the envelope, the AM and
-  vibrato oscillators, the tanh approximation, the O(1) table indexing against the old
-  scan and binary search, and the residual pitch error in cents. No dependencies.
-  **Four of those checks currently fail on the shipped 2423-species corpus** and all of
-  them pass on the authored twelve: the shortcuts were tuned against 44 syllables and the
-  corpus reaches parameter ranges those never did. The figures and what they mean are in
-  [HANDOFF.md](HANDOFF.md#verification--and-what-it-now-says) — the envelope error is the
-  one that matters.
-- Data: the whole Lyrebird corpus — 2423 species, 12724 syllables, 2442 songs — plus the
-  offline beta/ampPP calibration tables, compiled in as PROGMEM headers. That is 4.0 MB of
-  generated C, which lands as 1.79 MB of flash (of a 3 MB app partition) and no RAM at all,
-  since the tables are `rodata` and are read where they lie. `assets/` vendors the authored
-  twelve and the calibration; the corpus itself is not vendored, so regenerating the
-  committed header needs the parent repo beside this one:
+主要模块：
 
-  ```bash
-  python3 tools/generate_assets.py --inventory ../Lyrebird/data/learned-inventory-final.json
-  ```
+- `src/syrinx.cpp`、`src/chorus.cpp`：鸣管合成器与鸣叫调度。
+- `src/ui.cpp`、`src/chinese_text.cpp`：中文界面、字体宽度与抗锯齿渲染。
+- `include/bird_names_zh.h`：与 `SPECIES` 顺序一致的 2423 个中文鸟名。
+- `src/display.cpp`、`src/galaxy.cpp`：AMOLED 驱动与动态星图。
+- `src/audio_es8311.cpp`：22.05 kHz 立体声 PCM 音频任务。
+- `src/font_receiver.cpp`、`tools/push_font.py`：通过 USB 安全写入字体。
 
-  Plain `python3 tools/generate_assets.py` builds from `assets/inventory.json` instead and
-  gives a 12-species firmware.
+修改鸟类数据后，重新生成并检查中文鸟名：
 
-## Licence and credits
+```bash
+python3 tools/generate_bird_names.py
+python3 tools/verify_bird_names.py
+```
 
-CC BY-NC-SA 4.0, matching the [Lyrebird](https://lyrebird.variable.gallery) project it is
-derived from. The bird data in `assets/` and the generated headers come from that project
-and carry the same licence, and so does the mark: `web/static/favicon.*`,
-`apple-touch-icon.png` and `icon-*.png` are its brand files, a syrinx dividing into two
-unequal bronchi — the mechanism every note here is integrated from.
+生成星图预览：
 
-Recordings behind the corpus are from xeno-canto and iNaturalist. The parent project's
-pipeline describes each one as numbers and deletes it; **no audio is redistributed by
-either project**, and none is shipped in this firmware.
+```bash
+python3 tools/preview_galaxy.py --out galaxy-preview
+```
 
-By [Shahab Nedaei](https://shahabnedaei.variable.gallery) · [variable.gallery](https://variable.gallery)
+## 许可证与致谢
+
+原项目：**[Lyrebird](https://github.com/sha5b/Lyrebird)**，
+作者 **Shahab Nedaei · variable.gallery**。
+
+本项目的移植和修改遵循原项目的 **CC BY-NC-SA 4.0（非商业使用）**许可证。
+鸟类数据、原始录音来源及第三方依赖分别遵循各自许可证：
+
+- 原始录音来自 xeno-canto 和 iNaturalist，本仓库不分发这些音频。
+- 中文字体使用 Noto Sans SC，并附 OFL 许可证。
+- 中文鸟名主要来自 IOC World Bird List 多语言名录（CC BY 3.0），
+  辅以 AviList 编译数据（CC BY 4.0）及 12 条旧学名人工核对修正。
+- ES8311 驱动保留 Apache-2.0 声明。
+- Arduino_GFX、SensorLib 和 XPowersLib 保留各自上游许可证。
+
+更详细的移植记录、验证数据和待办事项见 [HANDOFF.md](HANDOFF.md)。

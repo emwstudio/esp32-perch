@@ -12,9 +12,8 @@ mark on faintly ruled paper, the name, a mono strapline, one sentence, a row of 
 a signal-coloured rule, and the credit. Tokens are web/src/app.css's.
 
 **The type is a substitute and that is visible.** The house pairing is IBM Plex
-Sans/Mono with a bookish serif for the wordmark; none of those are on this machine, so
-this draws Noto Serif, Liberation Sans and Liberation Mono. If you regenerate the card
-somewhere with Plex installed, point FONTS below at it — the layout does not change.
+Sans/Mono with a bookish serif for the wordmark. FONTS below tries equivalent macOS
+and Linux serif, sans and mono faces; point it at Plex if you have it installed.
 
 Needs Pillow. Run from anywhere:
 
@@ -39,14 +38,32 @@ SIGNAL = (91, 63, 214)
 GRID_STEP = 60
 
 FONTS = {
-    "serif": "/usr/share/fonts/google-noto-vf/NotoSerif[wght].ttf",
-    "sans": "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
-    "mono": "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
+    "serif": [
+        "/System/Library/Fonts/Supplemental/Georgia.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSerif[wght].ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+    ],
+    "sans": [
+        "/System/Library/Fonts/Helvetica.ttf",
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    ],
+    "mono": [
+        "/System/Library/Fonts/Menlo.ttc",
+        "/usr/share/fonts/liberation-mono-fonts/LiberationMono-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    ],
+    "cjk": [
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    ],
 }
 
 
 def font(kind, size, weight=None):
-    f = ImageFont.truetype(FONTS[kind], size)
+    path = next((candidate for candidate in FONTS[kind] if os.path.isfile(candidate)), None)
+    f = ImageFont.truetype(path, size) if path else ImageFont.load_default()
     if weight is not None:
         try:
             f.set_variation_by_axes([weight])
@@ -84,18 +101,18 @@ def main():
     img.paste(mark, (96, 128), mark)
 
     d.text((228, 122), "Lyrebird", font=font("serif", 84, 500), fill=INK)
-    d.text((232, 226), "m5stack fire  ·  cores3  ·  no samples, no sd card",
-           font=font("mono", 22), fill=INK_DIM)
+    d.text((232, 226), "微雪 ESP32-S3  ·  无需音频样本与 SD 卡",
+           font=font("cjk", 22), fill=INK_DIM)
 
-    d.text((96, 320), "A pocket dawn chorus. Every note is integrated on the device",
-           font=font("sans", 34), fill=INK)
-    d.text((96, 366), "from a physical model of the avian syrinx.",
-           font=font("sans", 34), fill=INK)
+    d.text((96, 320), "口袋里的黎明合唱，每个音符都由设备",
+           font=font("cjk", 34), fill=INK)
+    d.text((96, 366), "通过鸟类鸣管物理模型实时计算。",
+           font=font("cjk", 34), fill=INK)
 
-    row = [f"{species} species", f"{syllables} syllables", f"{songs} songs",
-           "flashed from the browser"]
+    row = [f"{species} 种鸟类", f"{syllables} 个音节", f"{songs} 首鸣唱",
+           "从浏览器烧录"]
     x = 96
-    fm = font("mono", 21)
+    fm = font("cjk", 21)
     for i, cell in enumerate(row):
         d.text((x, 470), cell, font=fm, fill=INK_DIM)
         x += int(d.textlength(cell, font=fm)) + (64 if i < len(row) - 1 else 0)

@@ -181,12 +181,17 @@ def env_incremental(syl, envN, dur_s):
             out.append(0.0)
             env = 0.0
             continue
-        if idx < atkN:
-            env = idx * atkInc
+        if idx / SR < atk:
+            env = (idx / SR) / atk
         elif syl["hold"] and idx < kneeN:
             env = 1.0
         elif started:
-            env = f32(env * decMul)
+            if idx % CTRL == 0:
+                t = idx / SR
+                ref = kneeS if syl["hold"] else atk
+                env = f32(math.exp(-(t - ref) * invTau)) if t > ref else 1.0
+            else:
+                env = f32(env * decMul)
         else:
             started = True
             t = idx / SR
@@ -224,6 +229,9 @@ for syl in SYLLABLES:
     c, s = 1.0, 0.0
     n = round((syl["dur"] + 0.02) * SR)
     for i in range(n):
+        if i % CTRL == 0:
+            phase = 2.0 * math.pi * syl["am"] * i / SR
+            c, s = f32(math.cos(phase)), f32(math.sin(phase))
         exact = math.cos(2.0 * math.pi * syl["am"] * i / SR)
         # what the firmware multiplies the pressure by, either way
         d = abs(syl["amDepth"] * 0.5 * (c - exact))
@@ -407,14 +415,32 @@ for syl in SYLLABLES:
     dur_s = syl["dur"]
     envN = max(2, round(dur_s * SR))
     logF0, logInc = 0.0, 0.0
+    has_vib = syl["vibRate"] > 0 and syl["vibDepth"] > 0
+    if has_vib:
+        w = 2.0 * math.pi * syl["vibRate"] * CTRL / SR
+        vc, vs = f32(math.cos(w)), f32(math.sin(w))
+        rc, rs = vc, vs
+    else:
+        vc, vs = 1.0, 0.0
     for idx in range(envN):
         if idx % CTRL == 0:
             uNow = min(1.0, (idx / SR) / dur_s)
             uEnd = min(1.0, ((idx + CTRL) / SR) / dur_s)
+            span = min(CTRL, envN - idx)
             logNow = contour_log(syl["contour"], uNow)
-            logInc = (contour_log(syl["contour"], uEnd) - logNow) / CTRL
+            logEnd = contour_log(syl["contour"], uEnd)
+            vibNow = math.log1p(syl["vibDepth"] * vs) if has_vib else 0.0
+            if has_vib:
+                vc, vs = f32(vc * rc - vs * rs), f32(vs * rc + vc * rs)
+            vibEnd = math.log1p(syl["vibDepth"] * vs) if has_vib else 0.0
+            vibOffset = vibNow
+            logNow += vibNow
+            logEnd += vibEnd
+            logInc = (logEnd - logNow) / span
             logF0 = logNow
-        exact = contour_log(syl["contour"], min(1.0, (idx / SR) / dur_s))
+            vibInc = (vibEnd - vibNow) / span
+            exact_block = any(uNow < point[0] < uEnd for point in syl["contour"][1:-1])
+        exact = contour_log(syl["contour"], min(1.0, (idx / SR) / dur_s)) + vibOffset + vibInc * (idx % CTRL)
         cents = abs(1200.0 * (logF0 - exact) / math.log(2))
         acc += cents
         cnt += 1
@@ -422,7 +448,11 @@ for syl in SYLLABLES:
             over5 += 1
         if cents > worst_c:
             worst_c, worst_name = cents, f"{syl['name']} @ {idx}/{envN}"
-        logF0 += logInc
+        if exact_block:
+            advance = (idx % CTRL) + 1
+            logF0 = contour_log(syl["contour"], min(1.0, ((idx + 1) / SR) / dur_s)) + vibOffset + vibInc * advance
+        else:
+            logF0 += logInc
 # A kink inside a 32-sample block makes the ramp a chord across the bend. The
 # bound that matters is not the peak but how long it lasts: each excursion is
 # confined to one block (1.45 ms), and the ear needs tens of ms to resolve

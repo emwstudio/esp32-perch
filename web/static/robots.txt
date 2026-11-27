@@ -56,4 +56,4 @@ User-agent: *
 Disallow: /firmware/
 Disallow: /_app/
 
-Sitemap: https://m5lyrebird.variable.gallery/sitemap.xml
+# A sitemap is added when the deployment origin is known.

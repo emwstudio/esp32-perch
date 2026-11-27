@@ -1,91 +1,72 @@
 #!/usr/bin/env bash
-#
-# Builds every board's firmware and packages each as a single flashable image
-# plus a manifest, into web/static/firmware/.
-#
-# The Fire is an ESP32 and the CoreS3 an ESP32-S3 — different architectures, so
-# there are two binaries and the website has to ask which board you have. Note
-# the bootloader offset differs with the chip: 0x1000 on the ESP32, 0x0 on the
-# ESP32-S3. Getting that wrong produces an image that flashes cleanly and then
-# will not boot.
-#
-# Usage: ./scripts/build-firmware.sh
-#
+# Build the Waveshare firmware and package one merged 0x0 image for Web Serial.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/web/static/firmware"
+ENV_NAME="waveshare-amoled-2-16"
+ID="waveshare-amoled-2-16"
+NAME="微雪 ESP32-S3-Touch-AMOLED-2.16"
+IMAGE="lyrebird-$ID.bin"
+BUILD="$ROOT/.pio/build/$ENV_NAME"
 
-PIO="${PIO:-$(command -v pio || echo "$HOME/.platformio/penv/bin/pio")}"
-PYTHON="${PYTHON:-$HOME/.platformio/penv/bin/python}"
+if [ -x "$ROOT/.venv/bin/pio" ]; then
+  DEFAULT_PIO="$ROOT/.venv/bin/pio"
+  DEFAULT_PYTHON="$ROOT/.venv/bin/python"
+else
+  DEFAULT_PIO="$(command -v pio || echo "$HOME/.platformio/penv/bin/pio")"
+  DEFAULT_PYTHON="$(command -v python3)"
+fi
+PIO="${PIO:-$DEFAULT_PIO}"
+PYTHON="${PYTHON:-$DEFAULT_PYTHON}"
 ESPTOOL="${ESPTOOL:-$HOME/.platformio/packages/tool-esptoolpy/esptool.py}"
 
 [ -f "$ESPTOOL" ] || { echo "missing: $ESPTOOL" >&2; exit 1; }
-
 VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
 
 mkdir -p "$OUT"
+rm -f "$OUT"/lyrebird-fire.bin "$OUT"/lyrebird-cores3.bin \
+      "$OUT"/manifest-fire.json "$OUT"/manifest-cores3.json
 
-# id | pio env | esptool chip | bootloader offset | chipFamily | display name
-BOARDS=(
-  "fire|m5stack-fire|esp32|0x1000|ESP32|M5Stack Fire"
-  "cores3|m5stack-cores3|esp32s3|0x0|ESP32-S3|M5Stack CoreS3"
-)
+echo "==> building $ENV_NAME"
+"$PIO" run -e "$ENV_NAME" -d "$ROOT"
 
-ENTRIES=()
+"$PYTHON" "$ESPTOOL" --chip esp32s3 merge_bin \
+  -o "$OUT/$IMAGE" \
+  --flash_mode keep --flash_freq keep --flash_size keep \
+  0x0         "$BUILD/bootloader.bin" \
+  0x8000      "$BUILD/partitions.bin" \
+  0x10000     "$BUILD/firmware.bin"
 
-for spec in "${BOARDS[@]}"; do
-  IFS='|' read -r ID ENV_NAME CHIP BL_OFFSET FAMILY NAME <<< "$spec"
-  IMAGE="lyrebird-$ID.bin"
-  BUILD="$ROOT/.pio/build/$ENV_NAME"
-
-  echo "==> building $ENV_NAME ($CHIP)"
-  "$PIO" run -e "$ENV_NAME" -d "$ROOT"
-
-  # One image starting at 0x0 so the installer writes it in a single part.
-  # No boot_app0: partitions.csv declares a factory app with no OTA data.
-  "$PYTHON" "$ESPTOOL" --chip "$CHIP" merge_bin \
-    -o "$OUT/$IMAGE" \
-    --flash_mode keep --flash_freq keep --flash_size keep \
-    "$BL_OFFSET" "$BUILD/bootloader.bin" \
-    0x8000      "$BUILD/partitions.bin" \
-    0x10000     "$BUILD/firmware.bin"
-
-  cat > "$OUT/manifest-$ID.json" <<EOF
+cat > "$OUT/manifest-$ID.json" <<EOF
 {
   "name": "Lyrebird — $NAME",
   "version": "$VERSION",
-  "new_install_prompt_erase": true,
+  "new_install_prompt_erase": false,
   "builds": [
     {
-      "chipFamily": "$FAMILY",
+      "chipFamily": "ESP32-S3",
       "parts": [{ "path": "$IMAGE", "offset": 0 }]
     }
   ]
 }
 EOF
 
-  ENTRIES+=("    {
-      \"id\": \"$ID\",
-      \"name\": \"$NAME\",
-      \"chip\": \"$CHIP\",
-      \"chipFamily\": \"$FAMILY\",
-      \"image\": \"$IMAGE\",
-      \"imageOffset\": 0
-    }")
-
-  echo "    $OUT/$IMAGE ($(du -h "$OUT/$IMAGE" | cut -f1))"
-done
-
-# Consumed by the installer (web/src/lib/installer.ts via the page).
+cat > "$OUT/firmware.json" <<EOF
 {
-  echo "{"
-  echo "  \"version\": \"$VERSION\","
-  echo "  \"boards\": ["
-  printf '%s' "$(IFS=,; echo "${ENTRIES[*]}")"
-  echo ""
-  echo "  ]"
-  echo "}"
-} > "$OUT/firmware.json"
+  "version": "$VERSION",
+  "boards": [
+    {
+      "id": "$ID",
+      "name": "$NAME",
+      "chip": "esp32s3",
+      "chipFamily": "ESP32-S3",
+      "image": "$IMAGE",
+      "imageOffset": 0
+    }
+  ]
+}
+EOF
 
+echo "$OUT/$IMAGE ($(du -h "$OUT/$IMAGE" | cut -f1))"
 echo "done — version $VERSION"

@@ -1,19 +1,12 @@
 {
-  "version": "3178822-dirty",
+  "version": "9e213a6-dirty",
   "boards": [
     {
-      "id": "fire",
-      "name": "M5Stack Fire",
-      "chip": "esp32",
-      "chipFamily": "ESP32",
-      "image": "lyrebird-fire.bin",
-      "imageOffset": 0
-    },    {
-      "id": "cores3",
-      "name": "M5Stack CoreS3",
+      "id": "waveshare-amoled-2-16",
+      "name": "微雪 ESP32-S3-Touch-AMOLED-2.16",
       "chip": "esp32s3",
       "chipFamily": "ESP32-S3",
-      "image": "lyrebird-cores3.bin",
+      "image": "lyrebird-waveshare-amoled-2-16.bin",
       "imageOffset": 0
     }
   ]

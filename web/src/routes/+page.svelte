@@ -23,7 +23,6 @@
 		OG_IMAGE_WIDTH,
 		OG_IMAGE_HEIGHT,
 		OG_IMAGE_ALT,
-		VIDEO,
 		ARTIST,
 		PARENT_PROJECT,
 		REPO_URL,
@@ -58,7 +57,8 @@
 	// the board it actually was.
 	let portIds: { vid: number; pid: number } | null = null;
 	$: mismatch = detected !== null && board !== null && detected.id !== board.id;
-	$: canInstall = stage === 'ready' && board !== null && !mismatch;
+	$: canInstall =
+		stage === 'ready' && detected !== null && board !== null && detected.id === board.id;
 
 	onMount(async () => {
 		supported = isSupported();
@@ -68,10 +68,21 @@
 			// A cached manifest or image here means flashing stale firmware, so
 			// bypass the HTTP cache.
 			const res = await fetch(`${base}/firmware/firmware.json`, { cache: 'no-store' });
-			meta = await res.json();
-			board = meta?.boards?.[0] ?? null;
+			if (!res.ok) throw new Error(`固件清单 HTTP 错误：${res.status}`);
+			const data = (await res.json()) as FirmwareMeta;
+			const candidate = data.boards?.[0];
+			if (
+				data.boards?.length !== 1 ||
+				!candidate ||
+				candidate.chipFamily !== 'ESP32-S3' ||
+				candidate.chip !== 'esp32s3'
+			) {
+				throw new Error('固件清单不是唯一的微雪 ESP32-S3 镜像。');
+			}
+			meta = data;
+			board = candidate;
 		} catch {
-			error = 'The firmware manifest did not load.';
+			error = '固件清单加载失败，请刷新页面后重试。';
 		}
 	});
 
@@ -84,7 +95,7 @@
 			stage = device ? 'ready' : 'idle';
 			return;
 		}
-		error = message || fallback;
+		error = /[\u4e00-\u9fff]/.test(message) ? message : fallback;
 		errorHint = hintFor(message);
 		stage = 'error';
 	}
@@ -104,31 +115,14 @@
 		// below applies to it: there is no bridge, no DTR/RTS circuit and no cable
 		// that will fix it. It just was not in download mode.
 		if (noBootloader && portIds?.vid === ESPRESSIF_VID) {
-			return (
-				'The CoreS3 was not in download mode. Hold the reset button on the left ' +
-				'side for 2–3 seconds until the green LED lights, let go, then connect ' +
-				'again and pick "USB JTAG/serial debug unit". This is only needed while ' +
-				'the board still has its factory firmware — once Lyrebird is installed it ' +
-				'keeps the same USB identity across a reset and reflashes normally.'
-			);
+			return '开发板未进入下载模式。请按住 BOOT 并重新插拔 USB 或重新上电，松开 BOOT 后再次连接，选择“USB JTAG/serial debug unit”。';
 		}
 
 		// Board never entered the ROM loader — auto-reset did not take. The screen
 		// blanking and coming back several times during this is the reset sequence
 		// working as intended, so say so: it reads like a fault and is not one.
 		if (noBootloader) {
-			return (
-				'The board reset but started your firmware instead of its bootloader. ' +
-				'(The screen going dark and back a few times during a connect is the reset ' +
-				'sequence, not a fault.) In order, the things that cause this: a charge-only ' +
-				'USB cable; a hub or a low-power port, which browns the Fire out under the ' +
-				'flash write; and a serial monitor still holding the port. The M5Stack Core ' +
-				'has no BOOT button, so it cannot be put into download mode by hand — if the ' +
-				'reset never takes over this cable, use esptool from section 3, which drives ' +
-				'the same lines from the OS with tighter timing. Open the esptool log below: ' +
-				'"Wrong boot mode detected" means the reset is the problem, and "no sync reply" ' +
-				'means the cable or the port is.'
-			);
+			return '开发板复位后运行了现有固件，而没有进入烧录引导程序。请使用数据线并关闭其他串口工具，按住 BOOT 重新插拔 USB 或上电，松开后重试。下方 esptool 日志可区分启动模式错误与同步无响应。';
 		}
 
 		const denied = /Failed to open|Access denied|NetworkError|already open|in use/i.test(message);
@@ -136,20 +130,12 @@
 
 		const ua = navigator.userAgent;
 		if (/Linux|X11/.test(ua) && !/Android/.test(ua)) {
-			return (
-				'The dialout group owns the serial device on Linux, and your user is ' +
-				'probably not a member. Run  sudo usermod -aG dialout $USER  then log out ' +
-				'and log in again. A new terminal is not enough, because the browser must ' +
-				'restart with the new group. Also close any serial monitor that holds the port.'
-			);
+			return 'Linux 的串口设备通常属于 dialout 用户组。请运行 sudo usermod -aG dialout $USER，然后注销并重新登录，再重启浏览器。同时请关闭占用串口的其他工具。';
 		}
 		if (/Mac OS X/.test(ua)) {
-			return 'Close any serial monitor or IDE that holds the port. Then try again.';
+			return '请关闭占用串口的串口监视器或 IDE，然后重试。';
 		}
-		return (
-			'Close any serial monitor or IDE that holds the port. If the board never ' +
-			'appears, install the USB-UART driver for its bridge chip (CP210x).'
-		);
+		return '请关闭占用串口的其他程序，然后重试。';
 	}
 
 	function addLog(line: string) {
@@ -169,7 +155,7 @@
 			try {
 				await installer.requestPort(showAll);
 			} catch (e) {
-				return fail(e, 'No device selected.');
+				return fail(e, '未选择设备。');
 			}
 		}
 
@@ -179,7 +165,7 @@
 			// Do not even try: the reset would drop this USB device and the browser
 			// would lose the handle, which looks exactly like a board rebooting
 			// forever. Say what to do instead.
-			error = 'That port is the board running its own firmware, not its bootloader.';
+			error = '此端口对应正在运行的开发板固件，不是烧录引导程序。';
 			errorHint = '';
 			stage = 'error';
 			return;
@@ -188,13 +174,15 @@
 		stage = 'connecting';
 		try {
 			device = await installer.connect(addLog);
-			// Trust the chip over the dropdown: an ESP32 image on an ESP32-S3
-			// flashes without complaint and then never boots.
 			detected = meta ? boardForChip(device.chip, meta.boards) : null;
-			if (detected) {
-				board = detected;
-				addLog(`--- detected ${detected.name} (${detected.chipFamily})`);
+			if (!detected) {
+				error = `不支持的芯片：${device.chip}。此固件仅支持 ESP32-S3。`;
+				stage = 'error';
+				await installer.disconnect();
+				return;
 			}
+			board = detected;
+			addLog(`--- 已识别 ${detected.name}（${detected.chipFamily}）`);
 			stage = 'ready';
 		} catch (e) {
 			await installer.disconnect();
@@ -202,12 +190,12 @@
 			// The handle may point at a USB device that no longer exists; make the
 			// next attempt pick one again rather than retry against a ghost.
 			installer.forgetPort();
-			fail(e, 'The board did not answer. Unplug it, plug it in again, and retry.');
+			fail(e, '设备未响应，请重新插拔 USB 后重试。');
 		}
 	}
 
 	async function install() {
-		if (!board) return;
+		if (stage !== 'ready' || !board || !detected || detected.id !== board.id) return;
 		error = '';
 		errorHint = '';
 		stage = 'flashing';
@@ -219,13 +207,21 @@
 				`${base}/firmware/${board.image}?v=${encodeURIComponent(version)}`,
 				{ cache: 'no-store' }
 			);
+			if (!res.ok) throw new Error(`固件镜像 HTTP 错误：${res.status}`);
 			const image = new Uint8Array(await res.arrayBuffer());
+			const declaredBytes = Number(res.headers.get('content-length'));
+			if (declaredBytes > 0 && declaredBytes !== image.byteLength) {
+				throw new Error('固件下载不完整。');
+			}
+			if (image.byteLength < 0x10000 || image[0] !== 0xe9) {
+				throw new Error('下载内容不是合并的 ESP32 固件镜像。');
+			}
 
 			await installer.flash(board, image, (f) => (progress = f));
 
 			stage = 'done';
 		} catch (e) {
-			fail(e, 'The write to flash failed.');
+			fail(e, '固件写入失败。');
 		} finally {
 			await installer.disconnect();
 		}
@@ -265,12 +261,12 @@
 	<title>{SITE_TITLE}</title>
 	<meta name="description" content={SITE_DESCRIPTION} />
 	<meta name="keywords" content={SITE_KEYWORDS} />
-	<link rel="canonical" href={CANONICAL_URL} />
+	{#if CANONICAL_URL}<link rel="canonical" href={CANONICAL_URL} />{/if}
 	<meta property="og:type" content="website" />
 	<meta property="og:site_name" content={SITE_NAME} />
 	<meta property="og:title" content={SITE_TITLE} />
 	<meta property="og:description" content={SITE_DESCRIPTION} />
-	<meta property="og:url" content={CANONICAL_URL} />
+	{#if CANONICAL_URL}<meta property="og:url" content={CANONICAL_URL} />{/if}
 	<meta property="og:locale" content={SITE_LOCALE} />
 	<meta property="og:image" content={OG_IMAGE} />
 	<meta property="og:image:width" content={String(OG_IMAGE_WIDTH)} />
@@ -281,11 +277,6 @@
 	<meta name="twitter:description" content={SITE_DESCRIPTION} />
 	<meta name="twitter:image" content={OG_IMAGE} />
 	<meta name="twitter:image:alt" content={OG_IMAGE_ALT} />
-	<meta property="og:video" content={VIDEO.url} />
-	<meta property="og:video:secure_url" content={VIDEO.url} />
-	<meta property="og:video:type" content={VIDEO.type} />
-	<meta property="og:video:width" content={String(VIDEO.width)} />
-	<meta property="og:video:height" content={String(VIDEO.height)} />
 	{@html LD_JSON}
 </svelte:head>
 
@@ -295,124 +286,68 @@
 	<header>
 		<div class="titleline">
 			<h1>Lyrebird</h1>
-			<span class="badge">M5Stack Fire · CoreS3</span>
+			<span class="badge">Waveshare ESP32-S3-Touch-AMOLED-2.16</span>
 		</div>
 		<p class="strap">
-			<span>ESP32 / ESP32-S3</span><b>/</b>
-			<span>2423 species · 12724 syllables</span><b>/</b>
-			<span>22.05 kHz, synthesized on the board</span><b>/</b>
-			<span>no SD card, no samples</span>
+			<span>ESP32-S3R8 · 8 MB PSRAM · 16 MB 闪存</span><b>/</b>
+			<span>2423 种鸟类 · 12724 个音节</span><b>/</b>
+			<span>22.05 kHz 设备端实时合成</span><b>/</b>
+			<span>无需 SD 卡和音频样本</span>
 		</p>
 
 		<p class="lede">
-			A pocket dawn chorus. Two thousand four hundred songbirds, integrated in real time
-			from the Mindlin–Laje model of the avian vocal organ — the same oscillator as
-			<a href={PARENT_PROJECT.url}>{PARENT_PROJECT.name}</a>, ported to the board. No audio is
-			stored: every note is computed from the two parameters real birds control, air-sac
-			pressure and syringeal tension.
+			口袋里的黎明合唱。设备使用 Mindlin–Laje 鸟类鸣管物理模型，实时合成
+			2423 种鸟类的鸣唱，与<a href={PARENT_PROJECT.url}>{PARENT_PROJECT.name}</a>使用相同的振荡器。
+			不保存录音：每个音符都由气囊压力与鸣管张力这两个真实鸟类也会控制的参数计算而来。
 		</p>
 		<p class="lede">
-			It boots into <b>all birds</b> — twelve species at a time, two individuals of each,
-			arriving as a Poisson process, and the twelve turn over every few minutes so the corpus
-			comes past you rather than sitting still. Step off that with a button and you get one
-			species, alone. Plug a Fire or a CoreS3 in and flash it from this page.
+			开机进入<b>群鸟合唱</b>：每次从 12 种鸟类中各选两只，按泊松过程轮流鸣唱，
+			每隔几分钟更换一批。通过按钮也可以切换到单一鸟类。连接微雪开发板，即可从此页面烧录。
 		</p>
 
-		<!-- Both boards, running this firmware, with the sound they were making. It is the
-		     one thing on the page that is not a claim: 28 s of hardware on a desk.
-		     `preload="metadata"` so a visitor pays for the poster and not the 10 MB, and
-		     no autoplay, because it has sound and nobody asked for it yet. -->
-		<figure class="demo">
-			<video
-				controls
-				playsinline
-				preload="metadata"
-				poster="{base}/lyrebird-boards-poster.jpg"
-				width="1280"
-				height="720"
-			>
-				<source src="{base}/lyrebird-boards.mp4" type="video/mp4" />
-				<!-- No speech in the clip, so the track describes the sound instead of
-				     transcribing it — see the note in the .vtt. -->
-				<track kind="captions" src="{base}/lyrebird-boards.vtt" srclang="en" label="English" default />
-				<p>
-					Your browser cannot play this. <a href="{base}/lyrebird-boards.mp4">Download the
-					clip</a> (MP4, 10 MB).
-				</p>
-			</video>
-			<figcaption>
-				A Fire and a CoreS3 on the all-birds slot, <b>with sound</b>. Both are drawing the
-				same picture: a camera inside the corpus, following whoever is singing. The Fire has
-				three real buttons; the CoreS3 has the same three drawn along the bottom as touch
-				zones.
-			</figcaption>
-		</figure>
+		<p class="note">开发板配备 480 × 480 AMOLED 屏幕，底部有三个触摸区域。</p>
 	</header>
 
 	{#if !supported}
 		<div class="notice warn">
-			<strong>This browser cannot reach USB devices.</strong>
+			<strong>此浏览器无法访问 USB 设备。</strong>
 			<p>
-				Web Serial is required. Recent Chrome, Edge and Opera have it; Safari and mobile
-				browsers do not. Use the manual route below — it writes the same image on any machine.
+				需要支持 Web Serial 的浏览器。请使用新版 Chrome、Edge 或 Opera；
+				Safari 和移动端浏览器不支持。也可以使用下方手动烧录方式写入同一固件。
 			</p>
 		</div>
 	{:else}
 		<section class="step" class:muted={stage !== 'idle' && stage !== 'connecting'}>
-			<h2><span class="num">01</span> Connect</h2>
+			<h2><span class="num">01</span> 连接设备</h2>
 
 			{#if device}
 				<dl class="deflist">
-					<div><dt>Chip</dt><dd class="mono">{device.chip}</dd></div>
-					<div><dt>MAC</dt><dd class="mono">{device.mac}</dd></div>
+					<div><dt>芯片</dt><dd class="mono">{device.chip}</dd></div>
+					<div><dt>MAC 地址</dt><dd class="mono">{device.mac}</dd></div>
 					<div><dt>USB</dt><dd class="mono">{device.port}</dd></div>
-					<div><dt>Board</dt><dd>{detected?.name ?? 'not recognised'}</dd></div>
+					<div><dt>开发板</dt><dd>{detected?.name ?? '未识别'}</dd></div>
 				</dl>
 			{:else}
-				<p>
-					A data USB cable, not a charge-only one. The picker is filtered to USB-UART
-					bridges and Espressif devices — the Fire's bridge is in the first group (a CP2104
-						on older units, a CH9102 on a v2.7), and the
-					CoreS3 appears as an Espressif device because it programs over the ESP32-S3's own
-					USB rather than a bridge.
-				</p>
+				<p>请使用 USB 数据线连接开发板。设备通过 ESP32-S3 原生 USB 烧录，选择框会筛选乐鑫设备。</p>
 				<div class="actions">
 					<button class="primary" on:click={() => connect()} disabled={stage === 'connecting'}>
-						{stage === 'connecting' ? 'Connecting…' : 'Connect device'}
+						{stage === 'connecting' ? '正在连接…' : '连接设备'}
 					</button>
 					<button on:click={() => connect(true)} disabled={stage === 'connecting'}>
-						Show all ports
+						显示全部端口
 					</button>
 				</div>
 				<p class="note">
-					<b>Fire:</b> just click Connect. The screen goes dark and comes back several times —
-					that is the reset sequence putting the board into its bootloader, not a fault, and it
-					can take half a minute. The Core has no BOOT button, so the reset has to happen over
-					the cable.
+					<b>下载模式：</b>按住 <b>BOOT</b> 并重新插拔 USB 或重新上电，然后松开 BOOT。
+					点击“连接设备”，选择 <span class="mono">USB JTAG/serial debug unit</span>。
 				</p>
-				<p class="note">
-					<b>CoreS3, first time only:</b> put it into download mode before connecting. Hold the
-					reset button on the left side for 2–3 seconds until the green LED lights, then let
-					go. Click Connect and pick <span class="mono">USB JTAG/serial debug unit</span> — a
-					new entry, not the one named after the board.
-				</p>
-				<p class="note">
-					Why only the first time: the factory firmware puts the CoreS3 on the USB bus under
-					its own identity, and resetting into the bootloader swaps it for another — the
-					browser loses the port mid-connect. Lyrebird uses the chip's own USB-Serial-JTAG
-					instead, which survives a reset, so once it is installed the board reflashes from
-					here like any other.
-				</p>
+				<p class="note">如果之后重新烧录时无法自动进入引导程序，请重复上述 BOOT 操作。正常使用时不要按住 BOOT。</p>
 			{/if}
 		</section>
 
 		<section class="step">
-			<h2><span class="num">02</span> Board</h2>
-			<p>
-				The Fire is an ESP32 and the CoreS3 an ESP32-S3 — different processors, so there is
-				an image for each and no one binary that runs on both. Connecting above read the chip
-				off the board and picked for you. Change it only if you know better than the chip did.
-			</p>
+			<h2><span class="num">02</span> 选择开发板</h2>
+			<p>这里只提供适用于此微雪开发板的 ESP32-S3 固件。连接时会先读取芯片，芯片与固件匹配后才能安装。</p>
 			<div class="actions">
 				{#each meta?.boards ?? [] as b (b.id)}
 					<button class:on={board?.id === b.id} on:click={() => (board = b)}>
@@ -422,76 +357,65 @@
 			</div>
 			{#if mismatch && detected}
 				<div class="notice warn">
-					<strong>That is not the board you have.</strong>
-					<p>
-						The chip answered as {detected.chipFamily}, so this is a {detected.name}. Writing
-						the other image would flash without complaint and then never boot, so Install
-						stays disabled until the selection matches.
-					</p>
+					<strong>检测到不同的开发板。</strong>
+					<p>芯片为 {detected.chipFamily}，与所选固件不匹配。只有芯片和固件匹配后才能安装。</p>
 				</div>
 			{/if}
 		</section>
 
 		<section class="step" class:muted={!device}>
-			<h2><span class="num">03</span> Install</h2>
+			<h2><span class="num">03</span> 安装固件</h2>
 
 			{#if stage === 'flashing'}
 				<div class="bar"><span style="width: {Math.round(progress * 100)}%"></span></div>
-				<p class="note mono">writing firmware — {Math.round(progress * 100)} %</p>
+				<p class="note mono">正在写入固件 — {Math.round(progress * 100)} %</p>
 			{:else if stage === 'done'}
 				<div class="notice ok">
-					<strong>Installed.</strong>
-					<p>
-						The board restarts on its own and boots into the all-birds chorus. If the screen
-						stays dark, press the red power button once.
-					</p>
+					<strong>安装完成。</strong>
+					<p>开发板将重启并进入群鸟合唱。如果仍停留在下载模式，请按一次 PWR 键关机再开机。</p>
 				</div>
-				<div class="actions"><button on:click={startOver}>Flash another board</button></div>
+				<div class="actions"><button on:click={startOver}>烧录另一块开发板</button></div>
 			{:else}
 				<div class="actions">
 					<button class="primary" on:click={install} disabled={!canInstall}>
-						Install Lyrebird
+						安装 Lyrebird
 					</button>
 				</div>
 				<p class="note">
-					Writes bootloader, partition table and firmware as one image. About a minute.
-					{#if meta}<span class="mono">build {meta.version}</span>{/if}
+					将引导程序、分区表和固件作为一个镜像写入，约需一分钟。
+					{#if meta}<span class="mono">版本 {meta.version}</span>{/if}
 				</p>
 			{/if}
 
 			{#if error && appPort}
 				<div class="notice warn">
-					<strong>That port is the board, not its bootloader.</strong>
+					<strong>此端口是运行中的开发板，不是烧录引导程序。</strong>
 					<p>
-						An ESP32-S3 with native USB is two different USB devices: the firmware it is
-						running presents one, and the ROM bootloader presents another. Only the second
-						can be flashed, and resetting into it <i>replaces</i> the USB device — so the
-						port the browser just granted would stop existing halfway through, which is
-						what makes the board look like it is restarting forever.
+						ESP32-S3 的原生 USB 会呈现两种不同设备：运行固件时的设备和 ROM 烧录引导程序。
+						只有后者可以写入固件。切换到引导程序会更换 USB 设备，因此浏览器先前授权的端口会失效。
 					</p>
 					<p>
-						Hold the reset button on the left side for 2–3 seconds until the green LED
-						lights, release, then Connect again and choose
-						<span class="mono">USB JTAG/serial debug unit</span>.
+						请按住 BOOT 并重新插拔 USB 或重新上电，松开 BOOT 后再次连接，选择
+						<span class="mono">USB JTAG/serial debug unit</span>。
 					</p>
 					<div class="actions">
-						<button class="primary" on:click={() => connect(true)}>Pick the port again</button>
+						<button class="primary" on:click={() => connect(true)}>重新选择端口</button>
 					</div>
 				</div>
 			{:else if error}
 				<div class="notice warn">
-					<strong>The install did not finish.</strong>
+					<strong>安装未完成。</strong>
 					<p class="mono errline">{error}</p>
 					{#if errorHint}<p class="errhint">{errorHint}</p>{/if}
 					{#if log.length}
 						<details>
-							<summary>esptool log — {log.length} lines</summary>
+							<summary>esptool 技术日志 — 共 {log.length} 行</summary>
 							<pre>{log.join('\n')}</pre>
 						</details>
 					{/if}
 					<div class="actions">
-						<button class="primary" on:click={() => connect()}>Pick the port and retry</button>
-						<button on:click={startOver}>Start over</button>
+						<button class="primary" on:click={() => connect()}>选择端口并重试</button>
+						<button on:click={startOver}>重新开始</button>
 					</div>
 				</div>
 			{/if}
@@ -499,90 +423,71 @@
 	{/if}
 
 	<section class="step" id="manual">
-		<h2><span class="num">04</span> Without Web Serial</h2>
+		<h2><span class="num">04</span> 不使用 Web Serial 手动烧录</h2>
 		<p>
-			Safari, mobile, or any browser where the picker stays empty. The same image, written by
-			<a href="https://docs.espressif.com/projects/esptool/en/latest/esp32/">esptool</a>
-			(<code>pip install esptool</code>).
+			适用于 Safari、移动端浏览器，或 USB 选择框没有设备的情况。
+			使用 <a href="https://docs.espressif.com/projects/esptool/en/latest/esp32/">esptool</a>
+			（<code>pip install esptool</code>）写入同一份固件。
 		</p>
 
 		<div class="actions">
 			<a
 				class="button-like"
-				href="{base}/firmware/{board?.image ?? 'lyrebird-fire.bin'}"
+				href="{base}/firmware/{board?.image ?? 'lyrebird-waveshare-amoled-2-16.bin'}"
 				download
 			>
-				Download {board?.name ?? 'firmware'}
+				下载{board?.name ?? '固件'}
 			</a>
 			<button on:click={copyCommand} disabled={!manualCommand}>
-				{copied ? 'Copied' : 'Copy command'}
+				{copied ? '已复制' : '复制命令'}
 			</button>
 		</div>
 
 		<pre class="command"><code>{manualCommand}</code></pre>
 
 		<p class="note">
-			Run it beside the downloaded file. Add <code>--port /dev/ttyUSB0</code> (or
-			<code>COM3</code>) if esptool picks the wrong one. On a permission error, run
-			<code>sudo usermod -aG dialout $USER</code>, then log out and log in again.
+			在下载文件所在目录运行此命令。如果 esptool 选择了错误端口，请添加
+			<code>--port /dev/ttyUSB0</code>（或 <code>COM3</code>）。如果提示权限不足，请运行
+			<code>sudo usermod -aG dialout $USER</code>，然后注销并重新登录。
 		</p>
 	</section>
 
 	<section class="step">
-		<h2><span class="num">05</span> Controls</h2>
-		<p>
-			Three buttons under the screen. A and C step one dial of 2424 positions; B changes how
-			the current position sings. A hold does something else than a press.
-		</p>
-		<p class="note">
-			The CoreS3 has no physical buttons — the same three live on the touch strip in the
-			bezel below the screen, left to right.
-		</p>
+		<h2><span class="num">05</span> 操作说明</h2>
+		<p>480 × 480 屏幕底部有 A、B、C 三个触摸区域。A 和 C 在 2424 个位置间切换，B 改变当前位置的演唱方式。短按与长按功能不同。</p>
+		<p class="note">A、B、C 从左到右排列，对应“上一只、模式、下一只”。</p>
 
 		<dl class="deflist">
 			<div>
-				<dt>A · C short</dt>
+				<dt>A · C 短按</dt>
 				<dd>
-					Previous / next position on the dial. Position 1 is <b>all birds</b> — twelve
-					species at a time, rolling. Positions 2–2424 are one species each, and it wraps.
-					One press is one position and there is no search, so the dial is for wandering.
+					切换到上一个或下一个位置。第 1 位是<b>群鸟合唱</b>，从 12 种鸟类中各选两只并定期更换；
+					第 2–2424 位各对应一种鸟类，首尾循环。每次短按移动一位，不提供搜索功能。
 				</dd>
 			</div>
 			<div>
-				<dt>B short</dt>
-				<dd>
-					Chorus ↔ solo, on a single-species position: four individuals answering each other,
-					or one bird singing its songs back to back. All birds is a chorus by definition, so
-					B does nothing there.
-				</dd>
+				<dt>B 短按</dt>
+				<dd>在单一鸟类位置切换合唱与独奏：四只鸟相互应答，或由一只鸟连续鸣唱。群鸟合唱本身就是合唱，因此该位置下短按 B 无效。</dd>
 			</div>
-			<div><dt>A · C hold</dt><dd>Volume down / up, in 2 % steps.</dd></div>
+			<div><dt>A · C 长按</dt><dd>以 2% 为步长降低或提高音量。</dd></div>
 			<div>
-				<dt>B hold</dt>
-				<dd>Pause and resume. Paused, the Fire's DAC goes high-Z — no idle hiss.</dd>
+				<dt>B 长按</dt>
+				<dd>暂停或恢复播放。暂停时 ES8311 静音，并关闭扬声器功放。</dd>
 			</div>
 		</dl>
 
 		<p class="note">
-			<b>The screen puts a camera inside the corpus.</b> Nothing is drawn for a bird until
-			it sings, so the band is black until something happens. When a bird starts a song, a
-			cross of dashed rules is struck through it and a thread of stretched dots grows out
-			of it — fat where the note is loud, pinched where it is quiet, with a haloed bead at
-			the note being sung right now. The camera frames whoever is singing: close in on
-			one, easing back to hold two together, and easing back again as a long song
-			outgrows the frame.
+			<b>屏幕像一台置身于鸟类参数库中的摄像机。</b>没有鸣唱时画面保持黑色。
+			鸟鸣开始时会出现虚线十字，随后延伸出由圆点组成的轨迹：响处粗、弱处细，
+			正在鸣唱的音符则显示为带光晕的圆点。镜头会跟随鸣唱的鸟类，并随鸣唱范围调整远近。
 		</p>
 
-		<p class="note">
-			So the screen answers a different question than a spectrogram would: not what pitch
-			is sounding, but which of the 2423 birds it is, where that bird sits among the rest,
-			and what its song is doing.
-		</p>
+		<p class="note">它展示的不是频率，而是 2423 种鸟类中谁在鸣唱、它位于参数库的什么位置，以及这首鸣唱如何展开。</p>
 	</section>
 
 	<footer>
 		<div class="links">
-			<a href={REPO_URL}>Source</a>
+			<a href={REPO_URL}>源代码</a>
 			<a href={PARENT_PROJECT.url}>{PARENT_PROJECT.name}</a>
 			<a href={ARTIST.url}>{ARTIST.name}</a>
 		</div>
@@ -706,35 +611,7 @@
 		font-weight: 600;
 	}
 
-	/* The clip of the two boards. Full width of the column and no wider: it is a 16:9
-	   frame of two small screens, and shrinking it further makes the band unreadable. */
-	.demo {
-		max-width: 40rem;
-		margin: 1.2rem 0 0;
-	}
-
-	.demo video {
-		display: block;
-		width: 100%;
-		height: auto;
-		border: 1px solid var(--rule);
-		border-radius: var(--radius);
-		background: #000;
-	}
-
-	.demo figcaption {
-		max-width: 34rem;
-		margin: 0.5rem 0 0;
-		font-size: 0.8rem;
-		line-height: 1.5;
-		color: var(--ink-faint);
-	}
-
-	.demo figcaption b {
-		color: var(--ink-dim);
-		font-weight: 600;
-	}
-
+/* Board-specific media is only shown after it is recorded on this board. */
 	/* ------------------------------------------------------------------- steps -- */
 
 	.step {

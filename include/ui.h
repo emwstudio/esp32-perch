@@ -1,7 +1,7 @@
 // The screen: chrome, and a band that draws the chorus.
 //
-// The band has two pictures, chosen at build time by LYREBIRD_UI_GALAXY. Both
-// boards ship with the flag at 1, so the second one is what you get:
+// The band has two pictures, chosen at build time by LYREBIRD_UI_GALAXY.
+// The Waveshare edition ships with the flag at 1:
 //
 //   sweeping spectrogram (flag at 0) — every frame plots each sounding voice at
 //     its current pitch on a log axis (250 Hz - 10 kHz), coloured by which
@@ -10,7 +10,7 @@
 //     sound, so a duet is two traces and the all-birds slot a field of them. It
 //     says what pitch is sounding now.
 //
-//   the corpus as a point cloud (flag at 1, both boards) — see galaxy.h. It says
+//   the corpus as a point cloud (flag at 1) — see galaxy.h. It says
 //     which of 2423 species is sounding, and where that species sits in the corpus.
 //
 // Nothing here clears the band except uiFullRedraw(). For the sweep that is
@@ -21,6 +21,9 @@
 #include <stdint.h>
 
 void uiInit();
+int uiTextWidth(const char* text, uint8_t size);
+void uiDrawText(int16_t x, int16_t y, uint8_t size, uint16_t fg, uint16_t bg,
+                const char* text);
 
 // Wipes the screen, draws all chrome, restarts the sweep at the left edge.
 // Use when the selected bird changes: the picture should start over with it.

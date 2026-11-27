@@ -25,9 +25,10 @@
 // multiplicative ramp, so nothing steps. The tract was already retuned at that
 // rate in the first port.
 //
-// Also incremental now, and exact: the envelope (linear attack, recursive
-// exponential decay, linear release) and the AM oscillator (unit-circle
-// rotation) — no libm in the sample loop at all.
+// Envelope decay and the AM oscillator are re-anchored to their closed forms at
+// each control boundary, so long notes cannot accumulate phase or amplitude drift.
+// Ordinary contour blocks keep the cheap multiplicative ramp; blocks containing a
+// contour kink are evaluated exactly per sample, including the vibrato offset.
 #include "syrinx.h"
 #include "calibration.h"
 #include <math.h>
@@ -139,6 +140,8 @@ struct Voice {
     // fraction needs the frequency.
     float f0 = 440.0f, logF0 = 6.0866f;
     float f0Ratio = 1.0f, logF0Inc = 0.0f;
+    bool pitchExactBlock = false;
+    float pitchVibOffset = 0.0f, pitchVibInc = 0.0f;
     float gammaK = 1.0f, logGammaK = 0.0f;   // CALIBRATION_GAMMA / gamma
 
     // envelope, evaluated incrementally; envPhase is just "decay has started"
@@ -151,7 +154,7 @@ struct Voice {
 
     // recursive quadrature oscillators (rotate one sample / one control block)
     bool hasAm = false, hasVib = false;
-    float amC = 1, amS = 0, amRotC = 1, amRotS = 0;
+    float amC = 1, amS = 0, amRotC = 1, amRotS = 0, amOmega = 0;
     float vibC = 1, vibS = 0, vibRotC = 1, vibRotS = 0, vibDepth = 0;
 
     float gamma = CALIBRATION_GAMMA;
@@ -362,10 +365,9 @@ bool syrinxNote(const SpeciesData* species, uint8_t syllableIdx, const SyrinxVoi
     v.envN = (int32_t)lroundf(v.dur * s_sr);
     if (v.envN < 2) v.envN = 2;
 
-    // Envelope as increments. The thresholds are the exact sample at which the
-    // old closed form changed branch: ceil for the attack (which tested t < atk)
-    // and floor+1 for the hold knee (which tested t > knee), so a note that does
-    // not land on a sample boundary still lines up.
+    // Envelope as increments. Attack is compared in time rather than by index so
+    // a duration-capped attack that ends between samples takes the same branch as
+    // the closed form. The hold knee uses floor+1, matching its strict t > knee.
     float envDur = (float)v.envN * s_invSr;
     float atk = syl->attack > 0 ? syl->attack : DEFAULT_ATTACK;
     atk = fminf(fmaxf(atk, s_invSr), 0.9f * envDur);
@@ -392,6 +394,7 @@ bool syrinxNote(const SpeciesData* species, uint8_t syllableIdx, const SyrinxVoi
     v.hasAm = am > 0.0f && syl->amDepth > 0.0f;
     if (v.hasAm) {
         float w = 2.0f * (float)M_PI * am * s_invSr;
+        v.amOmega = w;
         v.amRotC = cosf(w);
         v.amRotS = sinf(w);
     }
@@ -422,6 +425,9 @@ bool syrinxNote(const SpeciesData* species, uint8_t syllableIdx, const SyrinxVoi
     v.f0 = expf(v.logF0);
     v.f0Ratio = 1.0f;
     v.logF0Inc = 0.0f;
+    v.pitchExactBlock = false;
+    v.pitchVibOffset = 0.0f;
+    v.pitchVibInc = 0.0f;
 
     portENTER_CRITICAL(&s_mux);
     v.active = true;  // last: the render task picks the voice up only fully armed
@@ -459,21 +465,31 @@ void syrinxRender(float* out, int n) {
             if ((idx & CTRL_MASK) == 0) {
                 float uNow = fminf(1.0f, (float)idx * s_invSr * invDur);
                 float uEnd = fminf(1.0f, (float)(idx + SYRINX_CTRL) * s_invSr * invDur);
+                const uint8_t segBefore = v.seg;
                 float logNow = contourLogAt(v, uNow);
                 float logEnd = contourLogAt(v, uEnd);
+                v.pitchExactBlock = v.seg != segBefore;
+                float vibNow = 0.0f, vibEnd = 0.0f;
                 if (v.hasVib) {
                     // vibrato lives in the log chain so f0 and logF0 stay in step
-                    logNow += log1pf(v.vibDepth * v.vibS);
+                    vibNow = log1pf(v.vibDepth * v.vibS);
+                    logNow += vibNow;
                     float nc = v.vibC * v.vibRotC - v.vibS * v.vibRotS;
                     float ns = v.vibS * v.vibRotC + v.vibC * v.vibRotS;
                     v.vibC = nc;
                     v.vibS = ns;
-                    logEnd += log1pf(v.vibDepth * v.vibS);
+                    vibEnd = log1pf(v.vibDepth * v.vibS);
+                    logEnd += vibEnd;
                 }
                 v.logF0 = logNow;
                 v.f0 = expf(logNow);  // re-anchored each block: the ramp cannot drift
-                v.logF0Inc = (logEnd - logNow) * (1.0f / (float)SYRINX_CTRL);
+                int32_t controlN = v.envN - idx;
+                if (controlN > SYRINX_CTRL) controlN = SYRINX_CTRL;
+                if (controlN < 1) controlN = 1;
+                v.logF0Inc = (logEnd - logNow) / (float)controlN;
                 v.f0Ratio = expf(v.logF0Inc);
+                v.pitchVibOffset = vibNow;
+                v.pitchVibInc = (vibEnd - vibNow) / (float)controlN;
 
                 v.tract[0].setBandpass(v.f0, tractQ);
                 if (harm) v.tractHarm[0].setBandpass(v.f0 * 2.0f, tractQ);
@@ -495,12 +511,18 @@ void syrinxRender(float* out, int n) {
                     env = 0.0f;
                     v.env = 0.0f;
                 } else {
-                    if (idx < v.envAtkN) {
-                        v.env = (float)idx * v.envAtkInc;
+                    if ((float)idx * s_invSr < v.envAtkS) {
+                        v.env = (float)idx * s_invSr / v.envAtkS;
                     } else if (v.envHold && idx < v.envKneeN) {
                         v.env = 1.0f;
                     } else if (v.envPhase) {
-                        v.env *= v.envDecMul;
+                        if ((idx & CTRL_MASK) == 0) {
+                            float t = (float)idx * s_invSr;
+                            float ref = v.envHold ? v.envKneeS : v.envAtkS;
+                            v.env = t > ref ? expf(-(t - ref) * v.envInvTau) : 1.0f;
+                        } else {
+                            v.env *= v.envDecMul;
+                        }
                     } else {
                         // first decay sample: land exactly on the closed form,
                         // then recurse. One expf per note, none per sample.
@@ -519,6 +541,11 @@ void syrinxRender(float* out, int n) {
                 // AM gates the *pressure* only, never the output gain (§8.1).
                 float psEnv = env;
                 if (v.hasAm) {
+                    if ((idx & CTRL_MASK) == 0) {
+                        float phase = v.amOmega * (float)idx;
+                        v.amC = cosf(phase);
+                        v.amS = sinf(phase);
+                    }
                     psEnv *= 1.0f - v.amDepth * (0.5f - 0.5f * v.amC);
                     float nc = v.amC * v.amRotC - v.amS * v.amRotS;
                     float ns = v.amS * v.amRotC + v.amC * v.amRotS;
@@ -547,8 +574,16 @@ void syrinxRender(float* out, int n) {
                 }
 
                 // advance the pitch ramp for the next sample
-                v.f0 *= v.f0Ratio;
-                v.logF0 += v.logF0Inc;
+                if (v.pitchExactBlock) {
+                    float uNext = fminf(1.0f, (float)(idx + 1) * s_invSr * invDur);
+                    const float advance = (float)((idx & CTRL_MASK) + 1);
+                    v.logF0 = contourLogAt(v, uNext)
+                              + v.pitchVibOffset + v.pitchVibInc * advance;
+                    v.f0 = expf(v.logF0);
+                } else {
+                    v.f0 *= v.f0Ratio;
+                    v.logF0 += v.logF0Inc;
+                }
 
                 // DC block, then tracheal roll-off
                 float hp = sample - v.dcX + s_dcCoeff * v.dcY;

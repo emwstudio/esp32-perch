@@ -7,9 +7,7 @@ a stand-in chorus, and writes a PNG. The point is tuning: GROW, WIGGLE, TWIST_AM
 and ZOOM decide whether an arm is a gesture or a scribble, and finding that out by
 reflashing a board is a slow way to work.
 
-One thing here is *behind* src/galaxy.cpp: the camera distance is still solved as a
-world radius against the band's half-height, where the firmware measures the projected
-extent on both axes. So composition transfers and framing no longer does exactly.
+The camera uses the same screen-space, two-axis framing as src/galaxy.cpp.
 
 Every colour is put through **RGB565**, the same five/six/five bits the panel has,
 because writing 8-bit colour here once hid a real bug. A faint lattice, since removed,
@@ -40,7 +38,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 # Kept in step with src/galaxy.cpp and src/ui.cpp by hand. If a figure here
 # disagrees with the firmware, the firmware is right and this file is stale.
-BAND_W, BAND_H = 310, 147   # PLOT_W, PLOT_H in src/ui.cpp
+BAND_W, BAND_H = 454, 232   # PLOT_W, PLOT_H in src/ui.cpp
+PIXEL_SCALE = min(BAND_W / 310.0, BAND_H / 147.0)
 FPS = 25                    # FRAME_MS in src/main.cpp
 TURN_X_S, TURN_Y_S = 197.0, 131.0
 CAM_DIST_NEAR = 1.5
@@ -51,7 +50,7 @@ YAW_EASE = 0.020
 GESTURE_SPAN = 10
 DOLLY_EASE = 0.035
 CAM_F = 2.0
-ZOOM = 145.0
+ZOOM = 145.0 * PIXEL_SCALE
 STRETCH_X = 1.3
 CAM_EASE = 0.06
 FOCUS_HOLD_MS = 1500
@@ -59,14 +58,14 @@ GROW = 0.10
 WIGGLE = 0.55
 TWIST_AMP = 0.15
 TWIST_RATE = 0.16
-DOT_R_QUIET = 0.55
-DOT_R_LOUD = 3.0
-BEAD_R = 3.4
+DOT_R_QUIET = 0.55 * PIXEL_SCALE
+DOT_R_LOUD = 3.0 * PIXEL_SCALE
+BEAD_R = 3.4 * PIXEL_SCALE
 FIT_FRAC = 0.80
 STRIKES = 6
 STRIKE_REACH = 1.0
-STRIKE_DASH = 2
-STRIKE_GAP = 7
+STRIKE_DASH = max(1, round(2 * PIXEL_SCALE))
+STRIKE_GAP = max(1, round(7 * PIXEL_SCALE))
 STRIKE_AMP = 0.30
 STRIKE_ATTACK = 4
 STRIKE_LIFE = 45
@@ -220,6 +219,18 @@ def camera(trails, frame):
             a += 2 * math.pi
         return a
 
+    def project(x, y, z):
+        cax, sax = math.cos(pitch), math.sin(pitch)
+        cay, say = math.cos(yaw), math.sin(yaw)
+        dx, dy, dz = x - cam[0], y - cam[1], z - cam[2]
+        x1 = dx * cay + dz * say
+        z1 = -dx * say + dz * cay
+        y2 = dy * cax - z1 * sax
+        z2 = dy * sax + z1 * cax
+        k = CAM_F / max(0.25, dist + z2)
+        return (BAND_W * 0.5 + x1 * ZOOM * STRETCH_X * k,
+                BAND_H * 0.5 - y2 * ZOOM * k, k)
+
     for f in range(frame + 1):
         now_ms = f * 1000 // FPS
         live = {}
@@ -236,43 +247,6 @@ def camera(trails, frame):
 
         pitch += 2 * math.pi / TURN_X_S / FPS
         yaw += 2 * math.pi / TURN_Y_S / FPS
-
-        # heads of every bird in the shot
-        heads = []
-        for tag, last in sang.items():
-            if now_ms - last > FRAME_HOLD_MS:
-                continue
-            h = None
-            for (x, y, z, b, brk, env) in trails.get(tag, []):
-                if b <= f:
-                    h = (x, y, z)
-            if h:
-                heads.append(h)
-        shots = len(heads)
-
-        if heads:
-            c = [sum(h[i] for h in heads) / len(heads) for i in range(3)]
-            # over everything drawn, not just the heads, so a growing song eases back
-            spread = 0.0
-            for tag, last in sang.items():
-                if now_ms - last > FRAME_HOLD_MS:
-                    continue
-                # backwards from the head, stopping at the start of this song
-                for (x, y, z, b, brk, env) in reversed(
-                        [q for q in trails.get(tag, []) if q[3] <= f]):
-                    if (f - b) >= TRAIL_LEN:
-                        break
-                    spread = max(spread, math.dist((x, y, z), c))
-                    if brk:
-                        break
-            want = min(CAM_DIST_FAR,
-                       max(CAM_DIST_NEAR,
-                           spread * ZOOM * CAM_F / (FIT_FRAC * BAND_H * 0.5)))
-            dist += (want - dist) * DOLLY_EASE
-            for i in range(3):
-                cam[i] += (c[i] - cam[i]) * CAM_EASE
-        else:
-            dist += (CAM_DIST_IDLE - dist) * DOLLY_EASE
 
         # steer the yaw broadside to the loudest bird's thread
         if live:
@@ -292,6 +266,45 @@ def camera(trails, frame):
                         if abs(alt) < abs(d):
                             d = alt
                         yaw += d * YAW_EASE
+
+        # heads of every bird in the shot
+        heads = []
+        for tag, last in sang.items():
+            if now_ms - last > FRAME_HOLD_MS:
+                continue
+            h = None
+            for (x, y, z, b, brk, env) in trails.get(tag, []):
+                if b <= f:
+                    h = (x, y, z)
+            if h:
+                heads.append(h)
+        shots = len(heads)
+
+        if heads:
+            c = [sum(h[i] for h in heads) / len(heads) for i in range(3)]
+            for i in range(3):
+                cam[i] += (c[i] - cam[i]) * CAM_EASE
+
+            # Fit the projected extent on both axes over the current song only.
+            spread = 0.0
+            for tag, last in sang.items():
+                if now_ms - last > FRAME_HOLD_MS:
+                    continue
+                for (x, y, z, b, brk, env) in reversed(
+                        [q for q in trails.get(tag, []) if q[3] <= f]):
+                    if (f - b) >= TRAIL_LEN:
+                        break
+                    X, Y, _ = project(x, y, z)
+                    spread = max(spread,
+                                 abs(X - BAND_W * 0.5) / (BAND_W * 0.5),
+                                 abs(Y - BAND_H * 0.5) / (BAND_H * 0.5))
+                    if brk:
+                        break
+            want = dist * spread / FIT_FRAC if spread > 0.01 else CAM_DIST_NEAR
+            want = min(CAM_DIST_FAR, max(CAM_DIST_NEAR, want))
+            dist += (want - dist) * DOLLY_EASE
+        else:
+            dist += (CAM_DIST_IDLE - dist) * DOLLY_EASE
 
     return cam, dist, strikes, yaw, pitch, shots
 
@@ -318,15 +331,14 @@ def render(trails, frame, cam, dist, strikes, yaw, pitch):
             rgb[o:o + 3] = bytes(q565(c))
 
     def spot(cx, cy, r, c):
-        ri = int(r + 0.5)
+        ri = max(1, int(r + 0.5))
         for dy in range(-ri, ri + 1):
             for dx in range(-ri, ri + 1):
                 if dx * dx + dy * dy <= r * r + 0.3:
                     put(cx + dx, cy + dy, c)
 
     def wedge(x0, y0, r0, x1, y1, r1, c):
-        """Stand-in for LovyanGFX's drawWedgeLine: dots along the segment, radius
-        interpolated. The firmware's is anti-aliased, so the real thing is smoother."""
+        """Stand-in for PsramCanvas: dots along the segment with interpolated radius."""
         steps = max(abs(x1 - x0), abs(y1 - y0), 1)
         for k in range(steps + 1):
             f = k / steps

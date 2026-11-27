@@ -1,13 +1,17 @@
 // See ui.h.
 #include "ui.h"
 
-#include <M5Unified.h>
 #include <math.h>
+#include <esp_heap_caps.h>
+
+#include "display.h"
 #include <string.h>
 
 #include "audio.h"
 #include "bird_data.h"
+#include "bird_names_zh.h"
 #include "buttons.h"
+#include "chinese_text.h"
 #include "chorus.h"
 #include "syrinx.h"
 
@@ -15,52 +19,33 @@
 #include "galaxy.h"
 #endif
 
-// ---- layout (320 x 240, rotation 1) ---------------------------------------
-// Both the Fire and the CoreS3 are 320x240 in landscape. Read from the display
-// rather than assuming, so a third board does not silently draw off-screen.
-static int SCR_W = 320;
-static int SCR_H = 240;
+static_assert(SPECIES_ZH_COUNT == SPECIES_COUNT, "Chinese names must match the species table");
 
-// Everything that is *text* lives in one filled block at the top, so the band
-// gets the rest. The name is the largest thing on the screen because it is the
-// thing you changed; the slot, the mode and the two load figures are one small
-// line under it; the volume is the block's bottom edge rather than a widget.
-//
-// Text and picture used to alternate down the screen — header, name, sub-line,
-// band, info line, volume bar, hints — which cost the band 40 px and left the
-// name floating between two rules with no rank. One block, one band.
-#define HEAD_H 36            // filled header block: name, sub-line, readouts
-#define NAME_Y 4             // species / ALL BIRDS, size 2
-#define SUB_Y 24             // slot + mode + roster, and dsp / voices at the right
-#define VOL_Y HEAD_H         // the block's bottom edge *is* the volume readout
-#define VOL_H 2
-// The bottom strip: the hint line on a board with real buttons, three labelled
-// touch zones on one without. Same region either way. It is pinned to the bottom of
-// the screen (BAR_Y + BAR_H = 240), and it must stay clear of TOUCH_HIT_Y (200) — the
-// touch target is deliberately taller than the drawing, so the band has to end above
-// it or a tap on the picture presses a button.
-#define BAR_Y 211
-#define BAR_H 29
+// ---- layout (480 x 480) ---------------------------------------------------
+static int SCR_W = 480;
+static int SCR_H = 480;
 
-#define BAND_X 4
-// The band sits the same distance from the text above it as from the buttons below it,
-// because two different gaps around one picture read as the picture being badly placed
-// rather than as a hierarchy. GAP is that distance, and 12 is very nearly the largest
-// it can be: everything between the volume edge and the strip is gap, band, gap, so
-// each px of gap costs the band two, and the band still has to end above TOUCH_HIT_Y.
-// It ends at 198.
-#define GAP 12
+#define HEAD_H 112
+static uint16_t s_headPixels[480 * HEAD_H];
+static uint16_t* s_bottomPixels = nullptr;
+#define NAME_Y 8
+#define SUB_Y 64
+#define VOL_Y HEAD_H
+#define VOL_H 4
+#define BAR_Y 382
+#define BAR_H 96
+
+#define BAND_X 12
+#define GAP 16
 #define BAND_Y (VOL_Y + VOL_H + GAP)
-#define BAND_W 312
+#define BAND_W 456
 #define BAND_H (BAR_Y - GAP - BAND_Y)
-#define PLOT_X (BAND_X + 1)  // inner plot area, inside the frame
+#define PLOT_X (BAND_X + 1)
 #define PLOT_Y (BAND_Y + 1)
 #define PLOT_W (BAND_W - 2)
 #define PLOT_H (BAND_H - 2)
 
-// PLOT_W must stay a whole number of steps, or the playhead overruns the frame
-// on the last column of a sweep.
-#define SWEEP_STEP 2         // px of playhead advance per frame (310 / 2 = 155)
+#define SWEEP_STEP 2
 
 // pitch axis: 250 Hz .. 10 kHz, log
 #define F_LO 250.0f
@@ -69,7 +54,7 @@ static int SCR_H = 240;
 static const uint16_t C_BG = 0x0000;
 static const uint16_t C_HEAD = 0x18E3;   // slate, the header bar fill
 static const uint16_t C_RULE = 0x39C7;   // frame / separator grey
-static const uint16_t C_DIM = 0x6B4D;    // secondary text
+static const uint16_t C_DIM = 0xFFFF;    // secondary text
 static const uint16_t C_TEXT = 0xFFFF;
 static const uint16_t C_ACCENT = 0xFD20; // orange
 static const uint16_t C_GRID = 0x1082;   // octave marks inside the band
@@ -97,7 +82,7 @@ static uint16_t hsv565(float h, float s, float v) {
         case 4: r = t; g = p; b = v; break;
         default: r = v; g = p; b = q; break;
     }
-    return M5.Display.color565((uint8_t)(r * 255.0f), (uint8_t)(g * 255.0f), (uint8_t)(b * 255.0f));
+    return rgb565((uint8_t)(r * 255.0f), (uint8_t)(g * 255.0f), (uint8_t)(b * 255.0f));
 }
 
 // See ui.h. Not static: src/galaxy.cpp lights a sounding species in the same
@@ -132,130 +117,254 @@ static int yForF0(float f0) {
 }
 #endif
 
-static void drawTextRight(int rightX, int y, uint8_t size, uint16_t fg, uint16_t bg,
-                          const char* text) {
-    int w = (int)strlen(text) * 6 * size;
-    M5.Display.setTextSize(size);
-    M5.Display.setTextColor(fg, bg);
-    M5.Display.setCursor(rightX - w, y);
-    M5.Display.print(text);
+static const char* fallbackText(const char* text) {
+    if (chineseTextReady()) return text;
+    struct Entry { const char* chinese; const char* english; };
+    static const Entry entries[] = {
+        {"群鸟合唱", "ALL BIRDS"},
+        {"< 上一只", "< BIRD"},
+        {"模式", "MODE"},
+        {"下一只 >", "BIRD >"},
+        {"长按减音", "hold vol-"},
+        {"长按暂停", "hold pause"},
+        {"长按恢复", "hold resume"},
+        {"长按增音", "hold vol+"},
+        {"已暂停 正在关机", "paused - powering off"},
+        {"已暂停", "paused"},
+        {"合唱", "chorus"},
+        {"独奏", "solo"},
+    };
+    for (const auto& entry : entries) {
+        if (strcmp(text, entry.chinese) == 0) return entry.english;
+    }
+    return text;
+}
+
+int uiTextWidth(const char* text, uint8_t size) {
+    if (chineseTextReady()) return chineseTextWidth(text, size);
+    return (int)strlen(fallbackText(text)) * 6 * size;
+}
+
+void uiDrawText(int16_t x, int16_t y, uint8_t size, uint16_t fg, uint16_t bg,
+                const char* text) {
+    if (chineseTextReady()) {
+        chineseTextDraw(x, y, size, fg, bg, text);
+        return;
+    }
+    displayGfx().setTextSize(size);
+    displayGfx().setTextColor(fg, bg);
+    displayGfx().setCursor(x, y);
+    displayGfx().print(fallbackText(text));
+}
+
+static void flushHeader() {
+#if LYREBIRD_DEBUG_TOUCH
+    static uint32_t count = 0;
+    const uint32_t started = millis();
+#endif
+    displayGfx().draw16bitRGBBitmap(0, 0, s_headPixels, SCR_W, HEAD_H);
+#if LYREBIRD_DEBUG_TOUCH
+    if (count++ < 20) Serial.printf("ui: header flush #%lu took %lu ms\n",
+                                    (unsigned long)count, (unsigned long)(millis() - started));
+#endif
+}
+
+static void drawHeaderText(int16_t x, int16_t y, uint8_t size, uint16_t fg, uint16_t bg,
+                           const char* text) {
+    if (chineseTextReady()) {
+        chineseTextDrawBuffer(s_headPixels, SCR_W, HEAD_H, x, y, size, fg, bg, text);
+        return;
+    }
+    uiDrawText(x, y, size, fg, bg, text);
+}
+
+static void drawRightColumn(int y, uint8_t size, uint16_t fg, uint16_t bg,
+                            const char* text) {
+    const int x = SCR_W - 12 - uiTextWidth(text, size);
+    drawHeaderText(x, y, size, fg, bg, text);
 }
 
 // ---- chrome ----------------------------------------------------------------
 
-// The two live figures, in the header's right-hand corner. Repainted every frame
-// straight over themselves — opaque background colour, no clear — so the format
-// is fixed-width on purpose: right-aligned text that shrinks would leave the tail
-// of the longer string behind it.
+// The two live figures, in the header's right-hand corner. Repaint only when the
+// text changes. The text bitmap includes an opaque background and is pushed in one
+// transfer, with no separate clear; fixed-width figures leave no stale tail.
 //
 // dsp is the one worth watching. Past ~90 % the render task is about to miss the
 // DMA, which is what a crackle sounds like — worth seeing before hearing.
-static void drawReadouts() {
+static void drawReadouts(bool force = false, bool flush = true) {
     const float load = audioGetLoad();
     int pct = (int)(load * 100.0f + 0.5f);
     if (pct > 999) pct = 999;
+    char value[40];
+    if (chineseTextReady()) {
+        snprintf(value, sizeof(value), "%d/%d  声    DSP  %d%%", syrinxActiveVoices(),
+                 SYRINX_MAX_VOICES, pct);
+    } else {
+        snprintf(value, sizeof(value), "%d/%d  v dsp  %d%%", syrinxActiveVoices(),
+                 SYRINX_MAX_VOICES, pct);
+    }
     char buf[40];
-    snprintf(buf, sizeof(buf), "%d/%d voices   dsp %3d%%", syrinxActiveVoices(),
-             SYRINX_MAX_VOICES, pct);
-    drawTextRight(SCR_W - 6, SUB_Y, 1, load > 0.9f ? C_ACCENT : C_DIM, C_HEAD, buf);
+    snprintf(buf, sizeof(buf), "%21s", value);
+    static char previous[40] = {0};
+    if (!force && strcmp(buf, previous) == 0) return;
+    if (chineseTextReady()) {
+        for (int y = SUB_Y; y < HEAD_H; y++) {
+            for (int x = 240; x < SCR_W; x++) s_headPixels[y * SCR_W + x] = C_HEAD;
+        }
+    }
+    strlcpy(previous, buf, sizeof(previous));
+    drawRightColumn(SUB_Y, 2, load > 0.9f ? C_ACCENT : C_DIM, C_HEAD, buf);
+    if (flush && chineseTextReady()) flushHeader();
 }
 
 // The header block, all of it. One fill and then text over it, because a
 // partial repaint of a filled block has to repaint the fill anyway — and it is
-// 36 rows, which is nothing next to the band it is protecting.
+// 112 rows, which is nothing next to the band it is protecting.
 //
 // The hierarchy, top to bottom and left to right: the bird's name, then what it
 // is doing, then how hard the machine is working. Volume is the block's own
 // bottom edge, since it is a quantity and not a control.
 static void drawHead() {
-    M5.Display.fillRect(0, 0, SCR_W, HEAD_H, C_HEAD);
+    if (chineseTextReady()) {
+        for (int i = 0; i < SCR_W * HEAD_H; i++) s_headPixels[i] = C_HEAD;
+    } else {
+        displayGfx().fillRect(0, 0, SCR_W, HEAD_H, C_HEAD);
+    }
 
     // ---- the name ----------------------------------------------------------
-    const char* label = chorusLabel();
     const bool all = chorusAllBirds();
-    // size 2 is 12 px per character, so 26 of them fill the width; the long
-    // common names fall back to size 1 rather than being cut off.
-    const uint8_t size = strlen(label) <= 24 ? 2 : 1;
-    M5.Display.setTextSize(size);
-    M5.Display.setTextColor(all ? C_ACCENT : C_TEXT, C_HEAD);
-    M5.Display.setCursor(6, size == 2 ? NAME_Y : NAME_Y + 4);
-    M5.Display.print(label);
+    if (all) {
+        drawHeaderText(12, NAME_Y, 3, C_ACCENT, C_HEAD, "群鸟合唱");
+    } else if (chineseTextReady()) {
+        const int species = chorusSpecies();
+        const char* label = species >= 0 && species < SPECIES_ZH_COUNT
+                                ? SPECIES_ZH[species] : chorusLabel();
+        const uint8_t size = uiTextWidth(label, 3) <= 320 ? 3
+                             : (uiTextWidth(label, 2) <= 320 ? 2 : 1);
+        drawHeaderText(12, NAME_Y + (3 - size) * 4, size, C_TEXT, C_HEAD, label);
+    } else {
+        const char* label = chorusLabel();
+        char shortened[57];
+        size_t len = strlen(label);
+        if (len > 56) {
+            memcpy(shortened, label, 53);
+            memcpy(shortened + 53, "...", 4);
+            label = shortened;
+            len = 56;
+        }
+        const uint8_t size = len <= 18 ? 3 : (len <= 24 ? 2 : 1);
+        drawHeaderText(12, size == 3 ? NAME_Y : (size == 2 ? NAME_Y + 4 : NAME_Y + 8),
+                       size, C_TEXT, C_HEAD, label);
+    }
 
+    char value[40];
+    if (chineseTextReady()) {
+        snprintf(value, sizeof(value), "音量  %d%%", (int)(audioGetVolume() * 100.0f + 0.5f));
+    } else {
+        snprintf(value, sizeof(value), "vol  %d%%", (int)(audioGetVolume() * 100.0f + 0.5f));
+    }
     char buf[64];
-    snprintf(buf, sizeof(buf), "vol %d%%", (int)(audioGetVolume() * 100.0f + 0.5f));
-    drawTextRight(SCR_W - 6, NAME_Y + (size == 2 ? 4 : 4), 1, C_DIM, C_HEAD, buf);
+    snprintf(buf, sizeof(buf), "%12s", value);
+    drawRightColumn(NAME_Y + 10, 2, C_DIM, C_HEAD, buf);
 
     // ---- what it is doing --------------------------------------------------
     const char* state;
-    if (!chorusEnabled()) state = "paused";
-    else if (all) state = "chorus";
-    else state = chorusMode() == MODE_CHORUS ? "chorus" : "solo";
+    if (!chorusEnabled()) state = chineseTextReady() ? "已暂停" : "paused";
+    else if (all) state = chineseTextReady() ? "合唱" : "chorus";
+    else if (chorusMode() == MODE_CHORUS) state = chineseTextReady() ? "合唱" : "chorus";
+    else state = chineseTextReady() ? "独奏" : "solo";
 
-    snprintf(buf, sizeof(buf), "%d/%d  %s  %d birds", chorusSlot() + 1,
+    snprintf(buf, sizeof(buf), "%d/%d  %s  %d", chorusSlot() + 1,
              chorusSlotCount(), state, chorusRosterSize());
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(chorusEnabled() ? C_DIM : C_ACCENT, C_HEAD);
-    M5.Display.setCursor(6, SUB_Y);
-    M5.Display.print(buf);
+    drawHeaderText(12, SUB_Y, 2, chorusEnabled() ? C_DIM : C_ACCENT, C_HEAD, buf);
 
-    drawReadouts();
+    drawReadouts(true, false);
+    if (chineseTextReady()) flushHeader();
 }
 
-// Volume, as the 2 px edge the header block sits on. A quantity that changes
+// Volume, as the 4 px edge the header block sits on. A quantity that changes
 // while a button is held wants to be readable at a glance and to cost no
 // vertical space at all, and a rule that fills does both.
 static void drawVolumeBar() {
     const int fill = (int)((float)SCR_W * audioGetVolume());
-    M5.Display.fillRect(0, VOL_Y, fill, VOL_H, C_ACCENT);
-    if (fill < SCR_W) M5.Display.fillRect(fill, VOL_Y, SCR_W - fill, VOL_H, C_RULE);
+    displayGfx().fillRect(0, VOL_Y, fill, VOL_H, C_ACCENT);
+    if (fill < SCR_W) displayGfx().fillRect(fill, VOL_Y, SCR_W - fill, VOL_H, C_RULE);
 }
 
-// The bottom strip. On the Fire it names what the three physical buttons do; on
-// the CoreS3 it *is* the three buttons, so it is drawn as targets rather than as
-// a caption. The second line of each zone carries the hold action, which is the
-// part that is otherwise undiscoverable on a touch board.
-static void drawBottomStrip() {
-    M5.Display.fillRect(0, BAR_Y, SCR_W, SCR_H - BAR_Y, C_BG);
+static void fillBottomRect(int x, int y, int w, int h, uint16_t color) {
+    for (int row = 0; row < h; row++) {
+        for (int col = 0; col < w; col++) {
+            s_bottomPixels[(y + row) * SCR_W + x + col] = color;
+        }
+    }
+}
 
-    if (!buttonsAreTouch()) {
-        M5.Display.setTextSize(1);
-        M5.Display.setTextColor(C_DIM, C_BG);
-        M5.Display.setCursor(6, BAR_Y + 5);
-        M5.Display.print("A/C bird  B chorus/solo  hold A/C vol  hold B pause");
+static void drawBottomStrip() {
+    if (chineseTextReady() && s_bottomPixels) {
+        for (int i = 0; i < SCR_W * BAR_H; i++) s_bottomPixels[i] = C_BG;
+        static const char* top[3] = {"< 上一只", "模式", "下一只 >"};
+        static const char* sub[3] = {
+            "长按减音", chorusEnabled() ? "长按暂停" : "长按恢复", "长按增音"
+        };
+        const int zw = SCR_W / 3;
+        for (int i = 0; i < 3; i++) {
+            const int x = i * zw;
+            const int w = (i == 2) ? SCR_W - x : zw;
+            for (int border = 0; border < 2; border++) {
+                fillBottomRect(x + 4, border, w - 8, 1, C_RULE);
+                fillBottomRect(x + 4, BAR_H - 1 - border, w - 8, 1, C_RULE);
+                fillBottomRect(x + 4 + border, 0, 1, BAR_H, C_RULE);
+                fillBottomRect(x + w - 5 - border, 0, 1, BAR_H, C_RULE);
+            }
+            chineseTextDrawBuffer(s_bottomPixels, SCR_W, BAR_H,
+                                  x + (w - uiTextWidth(top[i], 2)) / 2, 10,
+                                  2, C_TEXT, C_BG, top[i]);
+            chineseTextDrawBuffer(s_bottomPixels, SCR_W, BAR_H,
+                                  x + (w - uiTextWidth(sub[i], 2)) / 2, 48,
+                                  2, C_DIM, C_BG, sub[i]);
+        }
+        displayGfx().draw16bitRGBBitmap(0, BAR_Y, s_bottomPixels, SCR_W, BAR_H);
+#if LYREBIRD_DEBUG_TOUCH
+        Serial.println("ui: bottom strip drawn");
+#endif
         return;
     }
 
-    static const char* top[3] = {"< BIRD", "MODE", "BIRD >"};
-    static const char* sub[3] = {"hold vol-", "hold pause", "hold vol+"};
+    displayGfx().fillRect(0, BAR_Y, SCR_W, SCR_H - BAR_Y, C_BG);
+
+    static const char* top[3] = {"< 上一只", "模式", "下一只 >"};
+    static const char* sub[3] = {
+        "长按减音", chorusEnabled() ? "长按暂停" : "长按恢复", "长按增音"
+    };
     const int zw = SCR_W / 3;
     for (int i = 0; i < 3; i++) {
         int x = i * zw;
         int w = (i == 2) ? SCR_W - x : zw;
-        M5.Display.drawRect(x + 2, BAR_Y, w - 4, BAR_H, C_RULE);
-        M5.Display.setTextSize(1);
-        M5.Display.setTextColor(C_TEXT, C_BG);
-        int tw = (int)strlen(top[i]) * 6;
-        M5.Display.setCursor(x + (w - tw) / 2, BAR_Y + 6);
-        M5.Display.print(top[i]);
-        M5.Display.setTextColor(C_DIM, C_BG);
-        int sw = (int)strlen(sub[i]) * 6;
-        M5.Display.setCursor(x + (w - sw) / 2, BAR_Y + 17);
-        M5.Display.print(sub[i]);
+        displayGfx().fillRect(x + 4, BAR_Y, w - 8, 2, C_RULE);
+        displayGfx().fillRect(x + 4, BAR_Y + BAR_H - 2, w - 8, 2, C_RULE);
+        displayGfx().fillRect(x + 4, BAR_Y, 2, BAR_H, C_RULE);
+        displayGfx().fillRect(x + w - 6, BAR_Y, 2, BAR_H, C_RULE);
+        uiDrawText(x + (w - uiTextWidth(top[i], 2)) / 2, BAR_Y + 10, 2, C_TEXT, C_BG, top[i]);
+        uiDrawText(x + (w - uiTextWidth(sub[i], 2)) / 2, BAR_Y + 48, 2, C_DIM, C_BG, sub[i]);
     }
+#if LYREBIRD_DEBUG_TOUCH
+    Serial.println("ui: bottom strip drawn");
+#endif
 }
 
 static void drawBandFrame() {
-    M5.Display.drawRect(BAND_X, BAND_Y, BAND_W, BAND_H, C_RULE);
-    M5.Display.fillRect(PLOT_X, PLOT_Y, PLOT_W, PLOT_H, C_BG);
+    displayGfx().drawRect(BAND_X, BAND_Y, BAND_W, BAND_H, C_RULE);
+    displayGfx().fillRect(PLOT_X, PLOT_Y, PLOT_W, PLOT_H, C_BG);
 #if !LYREBIRD_UI_GALAXY
     // Octave marks. The galaxy has no frequency axis to rule — a mark's height
     // is its pitch, but the cloud turns, so a fixed line would be a lie.
     static const float marks[] = {500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f};
-    M5.Display.setTextSize(1);
-    M5.Display.setTextColor(C_GRID, C_BG);
+    displayGfx().setTextSize(1);
+    displayGfx().setTextColor(C_GRID, C_BG);
     for (float f : marks) {
         int y = yForF0(f);
-        for (int x = PLOT_X; x < PLOT_X + PLOT_W; x += 6) M5.Display.drawPixel(x, y, C_GRID);
+        for (int x = PLOT_X; x < PLOT_X + PLOT_W; x += 6) displayGfx().drawPixel(x, y, C_GRID);
     }
 #endif
 }
@@ -266,17 +375,21 @@ void uiInit() {
 #if !LYREBIRD_UI_GALAXY
     s_logSpan = logf(F_SPAN);
 #endif
-    M5.Display.setRotation(1);
-    M5.Display.setTextWrap(false);
-    SCR_W = M5.Display.width();
-    SCR_H = M5.Display.height();
+    displayGfx().setTextWrap(false);
+    SCR_W = displayGfx().width();
+    SCR_H = displayGfx().height();
+    if (!s_bottomPixels) {
+        s_bottomPixels = (uint16_t*)heap_caps_malloc(
+            SCR_W * BAR_H * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!s_bottomPixels) Serial.println("ui: bottom buffer allocation failed");
+    }
 #if LYREBIRD_UI_GALAXY
     galaxyInit(PLOT_X, PLOT_Y, PLOT_W, PLOT_H);
 #endif
 }
 
 void uiFullRedraw() {
-    M5.Display.fillScreen(C_BG);
+    displayGfx().fillScreen(C_BG);
     drawHead();
     drawBandFrame();
     drawVolumeBar();
@@ -309,9 +422,9 @@ void uiFrame() {
     static const float marks[] = {500.0f, 1000.0f, 2000.0f, 4000.0f, 8000.0f};
     for (int dx = 0; dx < SWEEP_STEP; dx++) {
         int col = s_sweepX + dx;
-        M5.Display.drawFastVLine(PLOT_X + col, PLOT_Y, PLOT_H, C_BG);
+        displayGfx().drawFastVLine(PLOT_X + col, PLOT_Y, PLOT_H, C_BG);
         if ((col % 6) == 0) {
-            for (float f : marks) M5.Display.drawPixel(PLOT_X + col, yForF0(f), C_GRID);
+            for (float f : marks) displayGfx().drawPixel(PLOT_X + col, yForF0(f), C_GRID);
         }
     }
 
@@ -322,12 +435,12 @@ void uiFrame() {
         // 3 px tall so a trace reads as a line rather than a dotted path
         int top = y - 1 < PLOT_Y ? PLOT_Y : y - 1;
         int h = (top + 3 > PLOT_Y + PLOT_H) ? PLOT_Y + PLOT_H - top : 3;
-        M5.Display.fillRect(PLOT_X + s_sweepX, top, SWEEP_STEP, h, c);
+        displayGfx().fillRect(PLOT_X + s_sweepX, top, SWEEP_STEP, h, c);
     }
 
     s_sweepX = (s_sweepX + SWEEP_STEP) % PLOT_W;
     // leading edge, so the eye can find "now" in a full band
-    M5.Display.drawFastVLine(PLOT_X + s_sweepX, PLOT_Y, PLOT_H, C_RULE);
+    displayGfx().drawFastVLine(PLOT_X + s_sweepX, PLOT_Y, PLOT_H, C_RULE);
 #endif
 
     drawReadouts();

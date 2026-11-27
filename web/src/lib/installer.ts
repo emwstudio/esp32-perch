@@ -8,23 +8,11 @@ import type { ESPLoader, Transport } from 'esptool-js';
  * no config sector: the device needs no install-time settings.
  */
 
-// USB-UART bridges. The M5Stack Fire's CP2104 shares the CP2102's VID:PID.
-// Filtering by these keeps the browser's port picker to real devices instead
-// of every ttyS*/COM* and Bluetooth port.
 /**
- * Espressif's VID, and the one product id that is a ROM bootloader.
- *
- * An ESP32-S3 board with native USB is two different USB devices depending on
- * what it is running. The CoreS3's application presents its own CDC — 0x303a
- * with an M5Stack product id such as 0x811a — while the ROM's USB-Serial-JTAG
- * is 0x303a:0x1001. Only the second one can be flashed.
- *
- * This is not a detail we can paper over. On a board with a UART bridge the
- * flasher resets the chip into its bootloader over DTR/RTS and the USB device
- * stays put. Here the reset *replaces* the USB device, so the handle the browser
- * granted stops existing mid-connect — which is why the CoreS3 appeared to
- * restart endlessly and never answer. The board has to be in download mode
- * before the port is picked, and then it is a different entry in the picker.
+ * Espressif's VID, and the product id used by USB-Serial-JTAG. The Waveshare
+ * board programs over the ESP32-S3's native USB rather than a UART bridge.
+ * Factory firmware that exposes a different PID must first enter download mode
+ * by holding BOOT while power is reapplied.
  */
 export const ESPRESSIF_VID = 0x303a;
 const ROM_BOOTLOADER_PID = 0x1001;
@@ -34,15 +22,6 @@ export function isEspressifAppPort(ids: { vid: number; pid: number } | null): bo
 }
 
 const USB_FILTERS = [
-	{ usbVendorId: 0x10c4, usbProductId: 0xea60 }, // Silicon Labs CP2102/CP2104 (M5Stack Fire)
-	{ usbVendorId: 0x10c4, usbProductId: 0xea70 }, // Silicon Labs CP2105
-	{ usbVendorId: 0x1a86, usbProductId: 0x7523 }, // WCH CH340
-	{ usbVendorId: 0x1a86, usbProductId: 0x55d3 }, // WCH CH343
-	{ usbVendorId: 0x1a86, usbProductId: 0x55d4 }, // WCH CH9102
-	{ usbVendorId: 0x0403, usbProductId: 0x6001 }, // FTDI FT232R
-	// Espressif, vendor-wide: the CoreS3 programs over the ESP32-S3's own USB
-	// rather than a bridge chip, so it appears as an Espressif CDC/JTAG device.
-	// esptool-js detects PID 0x1001 and switches to its USB-JTAG reset by itself.
 	{ usbVendorId: ESPRESSIF_VID }
 ];
 
@@ -74,7 +53,7 @@ const SLOW_BAUD = 115200;
  * esptool-js's ClassicReset is `D0|R1|W100|D1|R0|W50|D0`, and an earlier version
  * of this file replaced it with "improved" sequences that held EN low longer and
  * inserted a settling wait between pulling IO0 low and releasing EN. Measured on
- * an M5Stack Fire, the stock sequence entered download mode 3/3 and both
+ * the upstream project, the stock sequence entered download mode 3/3 and both
  * replacements 0/3. They were a straight regression.
  *
  * The reasoning behind them was wrong about the hardware. This is the classic
@@ -93,8 +72,7 @@ const SLOW_BAUD = 115200;
  * measured 4/4), but they buy nothing, so the library's own sequence stands.
  */
 
-/** One flashable board. The Fire and the CoreS3 are different architectures, so
- * there is an image per board and no single binary that runs on both. */
+/** One flashable board and its merged firmware image. */
 export interface BoardMeta {
 	id: string;
 	name: string;
@@ -193,12 +171,12 @@ export class Installer {
 		if (!this.port) throw new Error('No port selected');
 
 		try {
-			onLog(`--- connecting (sync at ${SLOW_BAUD}, then ${FAST_BAUD})`);
+			onLog(`--- 正在连接（以 ${SLOW_BAUD} 同步，随后切换到 ${FAST_BAUD}）`);
 			return await this.attemptConnect(FAST_BAUD, onLog);
 		} catch (e) {
 			// `chip` is only set once sync succeeded and the magic value was read.
 			const answered = this.loader?.chip != null;
-			onLog(`--- failed: ${e instanceof Error ? e.message : String(e)}`);
+			onLog(`--- 连接失败：${e instanceof Error ? e.message : String(e)}`);
 			await this.teardown();
 
 			if (!answered) {
@@ -207,7 +185,7 @@ export class Installer {
 				throw e instanceof Error ? e : new Error(String(e));
 			}
 
-			onLog(`--- the board answered but ${FAST_BAUD} did not hold; retrying at ${SLOW_BAUD}`);
+			onLog(`--- 设备已响应，但 ${FAST_BAUD} 波特率不稳定；改用 ${SLOW_BAUD} 重试`);
 			return await this.attemptConnect(SLOW_BAUD, onLog);
 		}
 	}
@@ -257,7 +235,7 @@ export class Installer {
 		image: Uint8Array,
 		onProgress: (fraction: number) => void
 	): Promise<void> {
-		if (!this.loader) throw new Error('Not connected');
+		if (!this.loader) throw new Error('尚未连接设备');
 
 		await this.loader.writeFlash({
 			fileArray: [{ data: image, address: board.imageOffset }],
