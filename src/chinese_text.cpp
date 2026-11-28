@@ -8,6 +8,7 @@
 #include <SdFat.h>
 #include <SPI.h>
 
+#include "bird_cache.h"
 #include "board_config.h"
 #include "display.h"
 
@@ -30,9 +31,15 @@ const char* const FONT_PATHS[] = {
 unsigned long fontStreamRead(FT_Stream stream, unsigned long offset,
                              unsigned char* buffer, unsigned long count) {
     FsFile* file = static_cast<FsFile*>(stream->descriptor.pointer);
-    if (!file || !file->seek(offset)) return count == 0 ? 1UL : 0UL;
-    if (count == 0) return 0;
-    return file->read(buffer, count);
+    if (!file) return count == 0 ? 1UL : 0UL;
+    sdLock();
+    if (!file->seek(offset)) {
+        sdUnlock();
+        return count == 0 ? 1UL : 0UL;
+    }
+    const unsigned long result = count == 0 ? 0UL : file->read(buffer, count);
+    sdUnlock();
+    return result;
 }
 
 void fontStreamClose(FT_Stream stream) {
@@ -45,7 +52,9 @@ void fontStreamClose(FT_Stream stream) {
 }
 
 FT_Error openFont(const char* path) {
+    sdLock();
     FsFile* file = new FsFile(s_sdfat.open(path, O_READ));
+    sdUnlock();
     if (!file || !*file) {
         delete file;
         return FT_Err_Cannot_Open_Resource;
@@ -182,7 +191,10 @@ void ensureGlyphCache() {
 void chineseTextBegin() {
     SPI.begin(board::SD_SCK, board::SD_MISO, board::SD_MOSI, board::SD_CS);
     delay(1000);
-    if (!s_sdfat.begin(board::SD_CS, SD_SCK_MHZ(20))) {
+    sdLock();
+    const bool mounted = s_sdfat.begin(board::SD_CS, SD_SCK_MHZ(20));
+    sdUnlock();
+    if (!mounted) {
         Serial.printf("font: SdFat mount failed code=%02X data=%02X\n",
                       s_sdfat.card()->errorCode(), s_sdfat.card()->errorData());
         return;
