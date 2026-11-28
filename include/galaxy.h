@@ -27,6 +27,9 @@ void galaxyInit(int x, int y, int w, int h);
 // the sweep: the picture should begin again with the bird that is chosen.
 void galaxyReset();
 
+// Limit new arms to one Lyrebird species index; pass -1 to allow the whole roster.
+void galaxySetSpecies(int speciesIndex);
+
 // One step: grow the arms of whoever is sounding, re-project every live point,
 // and push the band. Call at the UI frame rate — unlike the sweep it wants all
 // 25 Hz, because the shortest syllables are around 50 ms and an arm that misses

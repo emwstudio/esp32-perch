@@ -97,11 +97,14 @@ require(re.search(r"LYREBIRD_MIC_TEST=0", platform) is not None,
         "microphone hardware test path must be disabled by default")
 
 main = text("src/main.cpp")
-require("LYREBIRD_MIC_TEST" in main, "main lacks an opt-in microphone capture test path")
-require("MICPCM" in main, "capture test path must export PCM for real WAV validation")
-require("chorusSetSlot(1)" in main, "playback test must select the matched species")
-require("chorusSetMode(MODE_SOLO)" in main, "playback test must use matched solo, not chorus")
-require("audioSetVolume(BIRDNET_RESULT_VOLUME)" in main, "playback test must restore 50% volume")
+require("appBirdnetSetup" in main and "appBirdnetLoop" in main,
+        "main must delegate microphone capture and playback to the BirdNET app")
+app = text("src/app_birdnet.cpp")
+require("micRecordWindow" in app, "BirdNET app must capture a real microphone window")
+require("linkSendPcm" in app, "BirdNET app must export PCM through the bounded USB protocol")
+require("chorusSetSlot(result.speciesIndex)" in app, "playback must select the matched species")
+require("chorusSetMode(MODE_SOLO)" in app, "playback must use matched solo, not chorus")
+require("audioSetVolume(BIRDNET_RESULT_VOLUME)" in app, "playback must restore 50% volume")
 
 if failures:
     for failure in failures:

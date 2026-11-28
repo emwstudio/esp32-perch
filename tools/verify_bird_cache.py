@@ -59,6 +59,8 @@ require("validatePair" in body(source, "CacheStatus cacheLookup"),
         "lookup must validate the sticker/meta pair")
 require("CACHE_STALE" in body(source, "CacheStatus cacheLookup"),
         "lookup must reject stale mapVersion")
+require("scientificMatches(entry.scientific, scientificName)" in body(source, "CacheStatus cacheLookup"),
+        "cache lookup must treat safe underscores and display spaces as the same scientific name")
 require("rename" in body(source, "bool cacheWriterFinish"),
         "finish must commit with rename")
 require("meta.part" in source and "sticker.part" in source,

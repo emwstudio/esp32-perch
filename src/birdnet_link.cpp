@@ -36,6 +36,7 @@ struct Frame {
 
 Frame s_frame;
 uint8_t s_header[20];
+size_t s_lastReadReceived = 0;
 uint32_t s_pcmTransaction = 0;
 bool s_fileActive = false;
 uint32_t s_fileTransaction = 0;
@@ -81,6 +82,7 @@ uint32_t crc32Update(uint32_t crc, const uint8_t* data, size_t length) {
 bool readExact(uint8_t* output, size_t length, uint32_t timeoutMs) {
     const uint32_t start = millis();
     size_t received = 0;
+    s_lastReadReceived = 0;
     while (received < length) {
         const int available = Serial.available();
         if (available > 0) {
@@ -88,6 +90,7 @@ bool readExact(uint8_t* output, size_t length, uint32_t timeoutMs) {
             if (value >= 0) {
                 if (output) output[received] = (uint8_t)value;
                 received++;
+                s_lastReadReceived = received;
                 continue;
             }
         }
@@ -139,7 +142,15 @@ bool readFrame(Frame& frame, uint32_t timeoutMs = 2) {
         frame.transaction = read32(s_header + 8);
         frame.sequence = read16(s_header + 12);
         frame.payloadLength = length;
-        if (length && !readExact(frame.payload, length, timeoutMs)) return false;
+        if (length && !readExact(frame.payload, length, 500)) {
+            char message[64];
+            const int written = snprintf(message, sizeof(message),
+                                         "link: payload timeout type=%u bytes=%lu got=%lu avail=%d",
+                                         s_header[5], (unsigned long)length,
+                                         (unsigned long)s_lastReadReceived, Serial.available());
+            if (written > 0) sendFrame(LOG, 0, 0, (const uint8_t*)message, written);
+            return false;
+        }
         uint8_t expectedCrcBytes[4];
         if (!readExact(expectedCrcBytes, sizeof(expectedCrcBytes), timeoutMs)) return false;
         uint32_t actualCrc = crc32Update(0, s_header, sizeof(s_header));
@@ -264,7 +275,7 @@ void handleFileData(const Frame& frame) {
         return;
     }
     if (frame.sequence < expectedSequence) {
-        sendAck(frame.type, frame.transaction, expectedSequence, receivedBytes, 0);
+        sendAck(frame.type, frame.transaction, frame.sequence, receivedBytes, 0);
         return;
     }
     if (frame.sequence != expectedSequence || receivedBytes + frame.payloadLength > s_fileSize) {
@@ -278,7 +289,7 @@ void handleFileData(const Frame& frame) {
     }
     receivedBytes += frame.payloadLength;
     expectedSequence++;
-    sendAck(frame.type, frame.transaction, expectedSequence, receivedBytes, 0);
+    sendAck(frame.type, frame.transaction, frame.sequence, receivedBytes, 0);
 }
 
 void handleFileEnd(const Frame& frame) {
@@ -388,6 +399,11 @@ void linkPoll() {
 void linkAbort() {
     sendFrame(ABORT, s_fileTransaction, expectedSequence, nullptr, 0);
     resetTransaction();
+}
+
+void linkLog(const char* message) {
+    if (!message) return;
+    sendFrame(LOG, 0, 0, (const uint8_t*)message, strnlen(message, LINK_MAX_TEXT));
 }
 
 bool linkTakeResult(LinkResult& result) {

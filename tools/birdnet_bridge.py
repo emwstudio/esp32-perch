@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import struct
 import tempfile
+import time
 import urllib.request
 import wave
 import zlib
@@ -26,6 +27,8 @@ PCM_BYTES = 48000 * 3 * 2
 RGB565_BYTES = 224 * 224 * 2
 MISSING = "暂无资料"
 MODEL = None
+FILE_STICKER = 1
+FILE_META = 2
 
 
 @dataclass(frozen=True)
@@ -303,11 +306,243 @@ def make_cache(scientific_name: str, output_root=None) -> dict:
             "metadata": metadata}
 
 
+class SerialBirdnetHost:
+    def __init__(self, port_name):
+        import serial
+        from birdnet_protocol import (
+            ABORT, ACK, CACHE_QUERY, FILE_BEGIN, FILE_DATA, FILE_END, LOG, NACK,
+            REC_DATA, REC_END, REC_START, RESULT, FrameReader, pack_ack, pack_frame,
+        )
+        self.ABORT = ABORT
+        self.ACK = ACK
+        self.CACHE_QUERY = CACHE_QUERY
+        self.FILE_BEGIN = FILE_BEGIN
+        self.FILE_DATA = FILE_DATA
+        self.FILE_END = FILE_END
+        self.LOG = LOG
+        self.NACK = NACK
+        self.REC_DATA = REC_DATA
+        self.REC_END = REC_END
+        self.REC_START = REC_START
+        self.RESULT = RESULT
+        self.pack_ack = pack_ack
+        self.pack_frame = pack_frame
+        self.serial = serial.Serial(port_name, 115200, timeout=0.02, exclusive=True)
+        self.serial.dtr = False
+        self.serial.rts = True
+        time.sleep(0.15)
+        self.serial.rts = False
+        self.serial.reset_input_buffer()
+        self.serial.dtr = True
+        self.reader = FrameReader()
+        self.queue = []
+        self.transaction = 0
+        self.rec_transaction = None
+        self.rec_size = 0
+        self.rec_expected_sequence = 1
+        self.pcm = bytearray()
+
+    def next_transaction(self):
+        self.transaction = (self.transaction + 1) & 0xFFFFFFFF
+        if self.transaction == 0:
+            self.transaction = 1
+        return self.transaction
+
+    def next_frame(self, timeout=30):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if self.queue:
+                return self.queue.pop(0)
+            data = self.serial.read(max(1, self.serial.in_waiting))
+            if data:
+                self.queue.extend(self.reader.feed(data))
+        return None
+
+    def send_ack(self, frame, error=0, offset=None):
+        if offset is None:
+            offset = len(self.pcm)
+        self.serial.write(self.pack_ack(self.ACK, frame.transaction, frame.type,
+                                        frame.sequence, offset, error))
+
+    def send_nack(self, frame, error, offset=None):
+        if offset is None:
+            offset = len(self.pcm)
+        self.serial.write(self.pack_ack(self.NACK, frame.transaction, frame.type,
+                                        frame.sequence, offset, error))
+
+    def wait_ack(self, transaction, original_type, sequence, offset, timeout=30, accepted_offsets=None):
+        offsets = (offset,) if accepted_offsets is None else accepted_offsets
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            frame = self.next_frame(max(0.01, deadline - time.monotonic()))
+            if frame is None:
+                break
+            if frame.type == self.ABORT:
+                raise RuntimeError("device aborted transaction")
+            if frame.type == self.LOG:
+                print(frame.payload.decode("utf-8", errors="replace"), flush=True)
+                continue
+            if frame.type not in (self.ACK, self.NACK):
+                continue
+            if frame.transaction != transaction or len(frame.payload) != 8:
+                continue
+            original, acknowledged_sequence, acknowledged_offset, error = struct.unpack(
+                "<BHIB", frame.payload)
+            if original == original_type and acknowledged_sequence == sequence and acknowledged_offset in offsets:
+                if frame.type == self.NACK:
+                    raise RuntimeError(f"NACK type={original_type} sequence={sequence} error={error}")
+                if error:
+                    raise RuntimeError(f"ACK error type={original_type} error={error}")
+                return error
+        raise TimeoutError(f"ACK timeout type={original_type} sequence={sequence} offset={offset}")
+
+    def handle_rec_start(self, frame):
+        if len(frame.payload) != 12:
+            self.send_nack(frame, 1)
+            return
+        sample_rate, total_bytes, _crc = struct.unpack("<III", frame.payload)
+        if sample_rate != 48000 or total_bytes != PCM_BYTES:
+            self.send_nack(frame, 1)
+            return
+        self.rec_transaction = frame.transaction
+        self.rec_size = total_bytes
+        self.rec_expected_sequence = 1
+        self.pcm = bytearray()
+        self.send_ack(frame, offset=0)
+
+    def handle_rec_data(self, frame):
+        if frame.transaction != self.rec_transaction:
+            self.send_nack(frame, 1)
+            return
+        if frame.sequence < self.rec_expected_sequence:
+            self.send_ack(frame)
+            return
+        if frame.sequence != self.rec_expected_sequence or len(self.pcm) + len(frame.payload) > self.rec_size:
+            self.send_nack(frame, 2)
+            return
+        self.pcm.extend(frame.payload)
+        self.rec_expected_sequence += 1
+        self.send_ack(frame)
+
+    def handle_rec_end(self, frame):
+        expected_crc = struct.unpack("<I", frame.payload)[0] if len(frame.payload) == 4 else None
+        valid = (frame.transaction == self.rec_transaction and
+                 frame.sequence == self.rec_expected_sequence and
+                 len(self.pcm) == self.rec_size and expected_crc == zlib.crc32(self.pcm) & 0xFFFFFFFF)
+        if not valid:
+            self.send_nack(frame, 3)
+            self.rec_transaction = None
+            return
+        self.send_ack(frame, offset=len(self.pcm))
+        pcm = bytes(self.pcm)
+        self.rec_transaction = None
+        self.process_recording(pcm)
+
+    def query_cache(self, recognition):
+        transaction = self.next_transaction()
+        name = _safe_name(recognition.scientific_name).encode("ascii")[:47]
+        map_version = recognition.map_version.encode("ascii")[:64]
+        payload = name.ljust(48, b"\0") + map_version.ljust(65, b"\0")
+        self.serial.write(self.pack_frame(self.CACHE_QUERY, transaction, 0, payload))
+        try:
+            self.wait_ack(transaction, self.CACHE_QUERY, 0, 0,
+                          accepted_offsets=(0, RGB565_BYTES))
+            return True
+        except RuntimeError as error:
+            print(f"cache miss: {error}", flush=True)
+            return False
+
+    def write_frame(self, frame_type, transaction, sequence, payload):
+        frame = self.pack_frame(frame_type, transaction, sequence, payload)
+        for offset in range(0, len(frame), 64):
+            part = frame[offset:offset + 64]
+            if self.serial.write(part) != len(part):
+                raise RuntimeError(f"short serial write type={frame_type} offset={offset}")
+            self.serial.flush()
+
+    def send_file(self, kind, scientific_name, path):
+        data = Path(path).read_bytes()
+        print(f"sending file: kind={kind} bytes={len(data)}", flush=True)
+        crc = zlib.crc32(data) & 0xFFFFFFFF
+        transaction = self.next_transaction()
+        name = _safe_name(scientific_name).encode("ascii")[:47]
+        payload = bytes([kind]) + name.ljust(48, b"\0") + struct.pack("<II", len(data), crc)
+        self.write_frame(self.FILE_BEGIN, transaction, 0, payload)
+        self.wait_ack(transaction, self.FILE_BEGIN, 0, 0)
+        sequence = 0
+        for offset in range(0, len(data), 256):
+            chunk = data[offset:offset + 256]
+            self.write_frame(self.FILE_DATA, transaction, sequence, chunk)
+            self.wait_ack(transaction, self.FILE_DATA, sequence, offset + len(chunk))
+            sequence += 1
+        self.write_frame(self.FILE_END, transaction, sequence, struct.pack("<I", crc))
+        self.wait_ack(transaction, self.FILE_END, sequence, len(data))
+
+    def send_result(self, recognition, cache_status):
+        transaction = self.next_transaction()
+        lines = [
+            f"scientific={recognition.scientific_name}",
+            f"en={recognition.english_name}",
+            f"confidence={recognition.confidence:.8f}",
+            f"speciesIndex={recognition.species_index}",
+            f"mapVersion={recognition.map_version}",
+            f"cacheStatus={cache_status}",
+        ]
+        payload = ("\n".join(lines) + "\n").encode("utf-8")
+        if len(payload) > 2048:
+            raise ValueError("result too large")
+        self.serial.write(self.pack_frame(self.RESULT, transaction, 0, payload))
+
+    def process_recording(self, pcm):
+        recognition = recognize_pcm(pcm)
+        print(json.dumps(recognition.__dict__, ensure_ascii=False), flush=True)
+        cache_status = 1
+        if recognition.confidence >= 0.65:
+            if not self.query_cache(recognition):
+                try:
+                    cached = make_cache(recognition.scientific_name)
+                    sticker_size = cached["sticker"].stat().st_size
+                    if sticker_size != RGB565_BYTES:
+                        raise RuntimeError(f"invalid sticker size {sticker_size}")
+                    self.send_file(FILE_STICKER, recognition.scientific_name, cached["sticker"])
+                    self.send_file(FILE_META, recognition.scientific_name, cached["meta"])
+                    cache_status = 0
+                except Exception as error:
+                    cache_status = 3
+                    print(f"resource error: {error}", flush=True)
+            else:
+                cache_status = 0
+        self.send_result(recognition, cache_status)
+
+    def run(self):
+        while True:
+            frame = self.next_frame()
+            if frame is None:
+                raise TimeoutError("no frames from device")
+            if frame.type == self.REC_START:
+                self.handle_rec_start(frame)
+            elif frame.type == self.REC_DATA:
+                self.handle_rec_data(frame)
+            elif frame.type == self.REC_END:
+                self.handle_rec_end(frame)
+            elif frame.type == self.ABORT:
+                raise RuntimeError("device aborted")
+            elif frame.type == self.LOG:
+                print(frame.payload.decode("utf-8", errors="replace"), flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--self-test", required=True, help="48 kHz mono WAV to identify")
+    parser.add_argument("--self-test", help="48 kHz mono WAV to identify")
     parser.add_argument("--cache", action="store_true", help="also generate sticker/meta cache")
+    parser.add_argument("--listen", action="store_true", help="listen for PBRD/1 device recordings")
+    parser.add_argument("--port", default="/dev/cu.usbmodem3101")
     args = parser.parse_args()
+    if args.listen:
+        SerialBirdnetHost(args.port).run()
+        return
+    if not args.self_test:
+        parser.error("--self-test is required unless --listen is used")
     result = recognize_pcm(read_wav_mono(Path(args.self_test)))
     print(json.dumps(result.__dict__, ensure_ascii=False, indent=2))
     if args.cache and result.confidence >= 0.65:

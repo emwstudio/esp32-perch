@@ -39,7 +39,7 @@ def body(source, signature):
 
 header = read("include/birdnet_link.h")
 source = read("src/birdnet_link.cpp")
-for name in ("linkSendPcm", "linkPoll", "linkAbort", "linkTakeResult"):
+for name in ("linkSendPcm", "linkPoll", "linkAbort", "linkTakeResult", "linkLog"):
     require(name in header, f"header lacks {name}")
 for token in ("LINK_MAX_PAYLOAD = 2048", "LINK_MAX_PATH = 128", "LINK_MAX_TEXT = 2048"):
     require(token in header, f"missing bound: {token}")
@@ -52,6 +52,11 @@ require("malloc" not in source and "new " not in source,
         "link must use bounded static buffers, not dynamic allocation")
 require("cacheLookup" in source, "file transfer must query paired cache before sending")
 require("cacheWriterAbort" in source, "abort must discard partial cache file")
+main = read("src/main.cpp")
+rx_config = main.find("Serial.setRxBufferSize(4096);")
+serial_begin = main.find("Serial.begin(115200);")
+require(rx_config >= 0 and serial_begin > rx_config,
+        "HWCDC RX buffer must be 4096 before Serial.begin to avoid truncating frames")
 require("resetTransaction" in body(source, "void linkAbort"), "ABORT must reset transaction state")
 require("offset" in body(source, "void sendNack"), "NACK must include confirmed byte offset")
 
@@ -61,11 +66,16 @@ require("sequence" in send and "offset" in send, "PCM ACK must validate sequence
 require("REC_END" in send and "crc" in send, "PCM needs independent REC_END with full CRC")
 
 poll = body(source, "void linkPoll()")
+read_frame = body(source, "bool readFrame")
+require("readExact(frame.payload, length, 500)" in read_frame,
+        "2048-byte payloads need a 500 ms read budget instead of the 2 ms idle poll budget")
 file_data = body(source, "void handleFileData")
 file_end = body(source, "void handleFileEnd")
 require("frame.sequence != " in file_data, "receiver must reject out-of-order chunks")
 require("expectedSequence" in file_data and "receivedBytes" in file_data,
         "receiver must report current expected sequence/offset")
+require("sendAck(frame.type, frame.transaction, frame.sequence, receivedBytes, 0);" in file_data,
+        "FILE_DATA ACK must confirm the received sequence, not the next expected sequence")
 require("FILE_END" in poll and "cacheWriterFinish" in file_end,
         "receiver must finish files only after CRC validation")
 

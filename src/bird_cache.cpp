@@ -47,6 +47,18 @@ bool validScientific(const char* name) {
     return true;
 }
 
+bool scientificMatches(const char* displayName, const char* safeName) {
+    if (!displayName || !safeName) return false;
+    while (true) {
+        while (*displayName == ' ' || *displayName == '_') displayName++;
+        while (*safeName == ' ' || *safeName == '_') safeName++;
+        if (*displayName != *safeName) return false;
+        if (!*displayName) return true;
+        displayName++;
+        safeName++;
+    }
+}
+
 bool makePath(char* output, size_t capacity, const char* name, const char* filename) {
     if (!validScientific(name)) return false;
     const int written = snprintf(output, capacity, "/birds/%s/%s", name, filename);
@@ -243,7 +255,7 @@ CacheStatus cacheLookup(const char* scientificName, const char* mapVersion, Cach
     meta.close();
     if (!parsed || !formatOk || !mapOk || !scientificOk || !crcOk) return CACHE_CORRUPT;
     if (strcmp(entry.mapVersion, mapVersion)) return CACHE_STALE;
-    if (strcmp(entry.scientific, scientificName)) return CACHE_CORRUPT;
+    if (!scientificMatches(entry.scientific, scientificName)) return CACHE_CORRUPT;
     if (!validatePair(scientificName, entry)) return CACHE_CORRUPT;
     entry.hasSticker = true;
     return CACHE_HIT;

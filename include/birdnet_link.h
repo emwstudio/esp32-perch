@@ -20,4 +20,5 @@ void linkInit();
 bool linkSendPcm(const uint8_t* data, size_t length);
 void linkPoll();
 void linkAbort();
+void linkLog(const char* message);
 bool linkTakeResult(LinkResult& result);

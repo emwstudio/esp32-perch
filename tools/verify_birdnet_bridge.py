@@ -1,18 +1,28 @@
 #!/usr/bin/env python3
 import io
 import json
+from pathlib import Path
+import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
 
 from birdnet_bridge import (
+    FILE_STICKER,
+    RGB565_BYTES,
     Recognition,
+    SerialBirdnetHost,
     load_map,
     lookup_species_index,
     metadata_for,
     recognition_from_predictions,
     rgb565_from_webp,
+)
+from birdnet_protocol import (
+    ABORT, ACK, CACHE_QUERY, FILE_BEGIN, FILE_DATA, FILE_END, LOG, NACK,
+    FrameReader, pack_ack, pack_frame,
 )
 
 
@@ -24,6 +34,123 @@ ALBUM_HTML = r'''
 <p>eBird records via GBIF up to 2024-12-31. A record means someone listed it; more records partly mean more birders, not more birds.</p>
 <p>Data: eBird (via GBIF, CC BY 4.0) · AVONET</p>
 '''
+
+
+class FakeCacheSerial:
+    def __init__(self, hit):
+        self.buffer = bytearray()
+        self.hit = hit
+
+    @property
+    def in_waiting(self):
+        return len(self.buffer)
+
+    def read(self, length):
+        data = bytes(self.buffer[:length])
+        del self.buffer[:length]
+        return data
+
+    def write(self, _data):
+        offset = RGB565_BYTES if self.hit else 0
+        error = 0 if self.hit else 1
+        self.buffer.extend(pack_ack(ACK, 1, CACHE_QUERY, 0, offset, error))
+        return len(_data)
+
+
+class FakeFileSerial:
+    def __init__(self):
+        self.buffer = bytearray()
+        self.frames = []
+        self.reader = FrameReader()
+        self.received = 0
+        self.write_sizes = []
+
+    @property
+    def in_waiting(self):
+        return len(self.buffer)
+
+    def read(self, length):
+        data = bytes(self.buffer[:length])
+        del self.buffer[:length]
+        return data
+
+    def flush(self):
+        pass
+
+    def write(self, data):
+        self.write_sizes.append(len(data))
+        frames = self.reader.feed(data)
+        self.frames.extend(frames)
+        for frame in frames:
+            if frame.type == FILE_BEGIN:
+                self.received = 0
+                offset = 0
+            elif frame.type == FILE_DATA:
+                self.received += len(frame.payload)
+                offset = self.received
+            else:
+                offset = self.received
+            self.buffer.extend(pack_ack(ACK, frame.transaction, frame.type,
+                                        frame.sequence, offset, 0))
+        return len(data)
+
+
+class SerialFileTests(unittest.TestCase):
+    def test_file_data_chunks_are_bounded_to_256_bytes(self):
+        serial = FakeFileSerial()
+        host = SerialBirdnetHost.__new__(SerialBirdnetHost)
+        host.serial = serial
+        host.reader = FrameReader()
+        host.queue = []
+        host.transaction = 0
+        host.ABORT = ABORT
+        host.ACK = ACK
+        host.NACK = NACK
+        host.FILE_BEGIN = FILE_BEGIN
+        host.FILE_DATA = FILE_DATA
+        host.FILE_END = FILE_END
+        host.CACHE_QUERY = CACHE_QUERY
+        host.LOG = LOG
+        host.pack_frame = pack_frame
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "sample.bin"
+            path.write_bytes(bytes(range(250)) * 4)
+            host.send_file(FILE_STICKER, "Poecile atricapillus", path)
+        chunks = [frame.payload for frame in serial.frames if frame.type == FILE_DATA]
+        self.assertEqual(len(b"".join(chunks)), 1000)
+        self.assertTrue(all(len(chunk) <= 256 for chunk in chunks))
+        self.assertTrue(all(size <= 64 for size in serial.write_sizes))
+
+
+class SerialCacheTests(unittest.TestCase):
+    def query(self, hit):
+        host = SerialBirdnetHost.__new__(SerialBirdnetHost)
+        host.serial = FakeCacheSerial(hit)
+        host.reader = FrameReader()
+        host.queue = []
+        host.transaction = 0
+        host.ABORT = ABORT
+        host.ACK = ACK
+        host.NACK = NACK
+        host.CACHE_QUERY = CACHE_QUERY
+        host.FILE_BEGIN = FILE_BEGIN
+        host.FILE_DATA = FILE_DATA
+        host.FILE_END = FILE_END
+        host.LOG = LOG
+        host.pack_frame = pack_frame
+        recognition = Recognition("Poecile atricapillus", "Black-capped Chickadee", 0.82, 1, "test-map")
+        times = iter(range(32))
+        with mock.patch("birdnet_bridge.time.monotonic", side_effect=lambda: next(times, 31)):
+            try:
+                return host.query_cache(recognition)
+            except TimeoutError:
+                return None
+
+    def test_cache_hit_accepts_sticker_size_offset(self):
+        self.assertTrue(self.query(hit=True))
+
+    def test_cache_miss_returns_false(self):
+        self.assertFalse(self.query(hit=False))
 
 
 class ResourceTests(unittest.TestCase):

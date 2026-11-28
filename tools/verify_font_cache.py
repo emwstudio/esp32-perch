@@ -66,6 +66,8 @@ TEST_SOURCE = r'''
 static FakeDisplay s_display;
 FakeDisplay& displayGfx() { return s_display; }
 SdFs s_sdfat;
+void sdLock() {}
+void sdUnlock() {}
 
 int main() {
     if (FT_Init_FreeType(&s_library)) return 2;

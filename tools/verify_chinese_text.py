@@ -101,6 +101,8 @@ TEST_SOURCE = r'''
 static FakeDisplay s_display;
 FakeDisplay& displayGfx() { return s_display; }
 SdFs s_sdfat;
+void sdLock() {}
+void sdUnlock() {}
 
 int main() {
     FT_Library library;

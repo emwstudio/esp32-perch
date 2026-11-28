@@ -456,6 +456,13 @@ static bool trailDirection(const Trail& tr, float* d) {
 
 // ---- public ---------------------------------------------------------------
 
+static int s_onlySpecies = -1;
+
+void galaxySetSpecies(int speciesIndex) {
+    s_onlySpecies = speciesIndex;
+    galaxyReset();
+}
+
 void galaxyInit(int x, int y, int w, int h) {
     s_x = x;
     s_y = y;
@@ -538,6 +545,7 @@ void galaxyFrame() {
     for (int tag = 0; tag < TRAIL_TAGS; tag++) {
         if (loudest[tag] <= 0.0f) continue;
         const int sp = chorusSpeciesForTag((uint8_t)tag);
+        if (s_onlySpecies >= 0 && sp != s_onlySpecies) continue;
         if (sp < 0 || (size_t)(sp + 1) >= sizeof(GALAXY_ISLAND) / sizeof(GALAXY_ISLAND[0])) {
             continue;
         }
