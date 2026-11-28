@@ -458,7 +458,6 @@ class SerialBirdnetHost:
             part = frame[offset:offset + 64]
             if self.serial.write(part) != len(part):
                 raise RuntimeError(f"short serial write type={frame_type} offset={offset}")
-            self.serial.flush()
 
     def send_file(self, kind, scientific_name, path):
         data = Path(path).read_bytes()
@@ -474,6 +473,8 @@ class SerialBirdnetHost:
             chunk = data[offset:offset + 256]
             self.write_frame(self.FILE_DATA, transaction, sequence, chunk)
             self.wait_ack(transaction, self.FILE_DATA, sequence, offset + len(chunk))
+            if sequence % 32 == 0:
+                print(f"file progress: kind={kind} offset={offset + len(chunk)}/{len(data)}", flush=True)
             sequence += 1
         self.write_frame(self.FILE_END, transaction, sequence, struct.pack("<I", crc))
         self.wait_ack(transaction, self.FILE_END, sequence, len(data))

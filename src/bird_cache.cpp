@@ -261,6 +261,48 @@ CacheStatus cacheLookup(const char* scientificName, const char* mapVersion, Cach
     return CACHE_HIT;
 }
 
+bool cacheReadSticker(const char* scientificName, uint16_t* output, size_t pixels) {
+    SdGuard guard;
+    if (!output || pixels != CACHE_STICKER_BYTES / sizeof(uint16_t)) return false;
+    if (!scientificName) return false;
+    char safeName[48];
+    size_t length = 0;
+    bool separator = false;
+    for (const uint8_t* p = (const uint8_t*)scientificName; *p && length + 1 < sizeof(safeName); p++) {
+        const uint8_t c = *p;
+        if (isalnum(c) || c == '_' || c == '.' || c == '-') {
+            safeName[length++] = (char)c;
+            separator = false;
+        } else if (!separator) {
+            safeName[length++] = '_';
+            separator = true;
+        }
+    }
+    safeName[length] = 0;
+    if (!validScientific(safeName)) return false;
+    char path[96];
+    if (!makePath(path, sizeof(path), safeName, "sticker.rgb565")) return false;
+    FsFile file = s_sdfat.open(path, O_READ);
+    if (!file || file.fileSize() != CACHE_STICKER_BYTES) {
+        file.close();
+        return false;
+    }
+    uint8_t* destination = (uint8_t*)output;
+    size_t remaining = CACHE_STICKER_BYTES;
+    while (remaining) {
+        const size_t wanted = remaining > 512 ? 512 : remaining;
+        const int actual = file.read(destination, wanted);
+        if (actual <= 0 || (size_t)actual != wanted) {
+            file.close();
+            return false;
+        }
+        destination += actual;
+        remaining -= actual;
+    }
+    file.close();
+    return true;
+}
+
 bool cacheWriterBegin(uint8_t kind, const char* scientificName, uint32_t size, uint32_t crc) {
     SdGuard guard;
     removePart();

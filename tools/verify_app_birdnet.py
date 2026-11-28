@@ -46,7 +46,7 @@ for interface in ("appBirdnetSetup", "appBirdnetLoop", "appBirdnetButton"):
     require(interface in source, f"implementation lacks {interface}")
 require("micRecordWindow" in source, "app must record through the verified microphone driver")
 require("linkSendPcm" in source and "linkPoll" in source, "app must send PCM and poll results")
-require("30000" in source, "inference needs an independent timeout")
+require("120000" in source, "inference and resource transfer need an independent timeout")
 
 setup = body(source, "void appBirdnetSetup")
 require("chorusSetEnabled(false)" in setup, "startup must not auto-play chorus")

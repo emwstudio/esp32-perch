@@ -11,6 +11,8 @@
 #include "display.h"
 #include "galaxy.h"
 #include "mic_input.h"
+#include "radar_ui.h"
+#include "result_ui.h"
 #include "ui.h"
 
 namespace {
@@ -18,47 +20,43 @@ AppBirdnetState s_state = RADAR_IDLE;
 bool s_buttonDown = false;
 uint32_t s_inferStarted = 0;
 uint32_t s_lastFrame = 0;
+uint32_t s_radarFrame = 0;
+float s_bestConfidence = 0.0f;
 
-void drawState(AppBirdnetState state) {
-    const char* title = "听声识鸟";
-    const char* detail = "GPIO18 开始";
+RadarPhase radarPhase(AppBirdnetState state) {
     switch (state) {
-        case RECORDING: detail = "正在录音 保持安静"; break;
-        case UPLOADING: detail = "正在上传音频"; break;
-        case INFERRING: detail = "BirdNET 识别中"; break;
-        case SAFE_SILENCE: detail = "识别失败 请重试"; break;
-        default: break;
+        case RECORDING: return RadarPhase::REC;
+        case UPLOADING: return RadarPhase::LISTEN;
+        case INFERRING: return RadarPhase::AI;
+        default: return RadarPhase::STBY;
     }
-    displayGfx().fillScreen(RGB565_BLACK);
-    uiDrawText(20, 20, 3, RGB565_YELLOW, RGB565_BLACK, title);
-    uiDrawText(20, 68, 2, RGB565_WHITE, RGB565_BLACK, detail);
+}
+
+void drawRadar() {
+    RadarState state{radarPhase(s_state), 1, 5, s_bestConfidence, s_radarFrame};
+    radarUiDraw(state);
 }
 
 void setState(AppBirdnetState state) {
     Serial.printf("app: state %d -> %d\n", (int)s_state, (int)state);
     s_state = state;
-    if (state != RESULT) drawState(state);
+    if (state != RESULT) drawRadar();
 }
 
 void drawResult(const LinkResult& result) {
     CacheEntry entry;
-    const bool cached = cacheLookup(result.scientificName, result.mapVersion, entry) == CACHE_HIT;
-    displayGfx().fillScreen(RGB565_BLACK);
-    uiDrawText(20, 16, 3, RGB565_YELLOW, RGB565_BLACK,
-               cached ? entry.zh : result.scientificName);
-    uiDrawText(20, 60, 2, RGB565_WHITE, RGB565_BLACK, result.englishName);
-    char confidence[48];
-    snprintf(confidence, sizeof(confidence), "置信度 %.1f%%  索引 %ld",
-             result.confidence * 100.0f, (long)result.speciesIndex);
-    uiDrawText(20, 94, 2, RGB565_WHITE, RGB565_BLACK, confidence);
-    if (result.confidence < 0.65f) {
-        uiDrawText(20, 128, 2, RGB565_WHITE, RGB565_BLACK, "置信度不足 不播放");
-    } else if (result.speciesIndex < 0) {
-        uiDrawText(20, 128, 2, RGB565_WHITE, RGB565_BLACK, "暂无该鸟合成音");
+    const CacheStatus status = cacheLookup(result.scientificName, result.mapVersion, entry);
+    if (status != CACHE_HIT) {
+        snprintf(entry.zh, sizeof(entry.zh), "%s", result.englishName);
+        snprintf(entry.en, sizeof(entry.en), "%s", result.englishName);
+        snprintf(entry.scientific, sizeof(entry.scientific), "%s", result.scientificName);
     }
+    entry.speciesIndex = result.speciesIndex;
+    resultUiDraw(entry, result.confidence);
 }
 
 void acceptResult(const LinkResult& result) {
+    if (result.confidence > s_bestConfidence) s_bestConfidence = result.confidence;
     const bool playable = result.confidence >= 0.65f &&
                           result.speciesIndex >= 0 && result.speciesIndex < SPECIES_COUNT;
     if (playable) {
@@ -84,6 +82,7 @@ void acceptResult(const LinkResult& result) {
 
 void startRecording() {
     Serial.println("app: record begin");
+    s_bestConfidence = 0.0f;
     setState(RECORDING);
     uint8_t* pcm = micWindowBuffer();
     const size_t captured = pcm ? micRecordWindow(MIC_SAMPLE_RATE, MIC_WINDOW_MS, pcm, MIC_WINDOW_BYTES) : 0;
@@ -135,7 +134,7 @@ void appBirdnetLoop() {
         LinkResult result;
         if (linkTakeResult(result)) {
             acceptResult(result);
-        } else if (millis() - s_inferStarted >= 30000) {
+        } else if (millis() - s_inferStarted >= 120000) {
             setState(SAFE_SILENCE);
             audioEnterSafeSilence();
         }
@@ -144,6 +143,10 @@ void appBirdnetLoop() {
     if (s_state == RESULT && millis() - s_lastFrame >= 40) {
         s_lastFrame = millis();
         galaxyFrame();
+    } else if (s_state != RESULT && millis() - s_lastFrame >= 100) {
+        s_lastFrame = millis();
+        s_radarFrame++;
+        drawRadar();
     }
     delay(2);
 }

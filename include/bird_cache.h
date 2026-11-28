@@ -39,6 +39,7 @@ struct CacheEntry {
 
 void cacheInit();
 CacheStatus cacheLookup(const char* scientificName, const char* mapVersion, CacheEntry& entry);
+bool cacheReadSticker(const char* scientificName, uint16_t* output, size_t pixels);
 bool cacheWriterBegin(uint8_t kind, const char* scientificName, uint32_t size, uint32_t crc);
 bool cacheWriterWrite(const uint8_t* data, size_t length);
 bool cacheWriterFinish();

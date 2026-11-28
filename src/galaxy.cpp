@@ -464,6 +464,11 @@ void galaxySetSpecies(int speciesIndex) {
 }
 
 void galaxyInit(int x, int y, int w, int h) {
+    if (s_canvas) {
+        delete s_canvas;
+        s_canvas = nullptr;
+        s_ready = false;
+    }
     s_x = x;
     s_y = y;
     s_w = w;
