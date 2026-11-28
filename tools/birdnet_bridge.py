@@ -452,7 +452,7 @@ class SerialBirdnetHost:
             self.wait_ack(transaction, self.CACHE_QUERY, 0, 0,
                           accepted_offsets=(0, RGB565_BYTES))
             return True
-        except RuntimeError as error:
+        except (RuntimeError, TimeoutError) as error:
             print(f"cache miss: {error}", flush=True)
             return False
 

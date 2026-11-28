@@ -151,6 +151,7 @@ void appBirdnetButton() {
         s_window = 0;
         s_bestConfidence = 0.0f;
         s_errorDetail = nullptr;
+        radarUiReset();
         setState(RADAR_IDLE);
         return;
     }

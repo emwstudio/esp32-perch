@@ -18,4 +18,5 @@ struct RadarState {
     const char* detail = nullptr;
 };
 
+void radarUiReset();
 void radarUiDraw(const RadarState& state);

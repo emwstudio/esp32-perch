@@ -44,6 +44,14 @@ uint16_t sweepColor(int index) {
 }
 }
 
+void radarUiReset() {
+    displayGfx().fillScreen(R_BG);
+    s_lastPhase = RadarPhase::STBY;
+    s_lastWindow = 255;
+    s_lastPercent = -1;
+    s_textDirty = true;
+}
+
 void radarUiDraw(const RadarState& state) {
     if (!s_canvas && !s_canvasFailed) {
         s_canvas = new PsramCanvas(360, 360, 60, 60);

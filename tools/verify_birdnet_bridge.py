@@ -37,9 +37,10 @@ ALBUM_HTML = r'''
 
 
 class FakeCacheSerial:
-    def __init__(self, hit):
+    def __init__(self, hit, respond=True):
         self.buffer = bytearray()
         self.hit = hit
+        self.respond = respond
 
     @property
     def in_waiting(self):
@@ -51,6 +52,8 @@ class FakeCacheSerial:
         return data
 
     def write(self, _data):
+        if not self.respond:
+            return len(_data)
         offset = RGB565_BYTES if self.hit else 0
         error = 0 if self.hit else 1
         self.buffer.extend(pack_ack(ACK, 1, CACHE_QUERY, 0, offset, error))
@@ -123,9 +126,9 @@ class SerialFileTests(unittest.TestCase):
 
 
 class SerialCacheTests(unittest.TestCase):
-    def query(self, hit):
+    def query(self, hit, respond=True):
         host = SerialBirdnetHost.__new__(SerialBirdnetHost)
-        host.serial = FakeCacheSerial(hit)
+        host.serial = FakeCacheSerial(hit, respond)
         host.reader = FrameReader()
         host.queue = []
         host.transaction = 0
@@ -151,6 +154,9 @@ class SerialCacheTests(unittest.TestCase):
 
     def test_cache_miss_returns_false(self):
         self.assertFalse(self.query(hit=False))
+
+    def test_cache_timeout_returns_false_instead_of_crashing(self):
+        self.assertIs(self.query(hit=True, respond=False), False)
 
 
 class ResourceTests(unittest.TestCase):

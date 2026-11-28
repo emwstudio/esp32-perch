@@ -50,10 +50,11 @@ require("120000" in source, "inference and resource transfer need an independent
 for token in ("s_window", "s_window < 5", "s_window++", "startAttempt", "linkAbort",
               "宿主断开或识别超时", "资料获取失败", "TF 读写失败", "暂无该鸟合成音"):
     require(token in source, f"retry/resilience path lacks {token}")
-require("state{s_window" not in source or "s_window" in source,
+require("RadarState state{radarPhase(s_state), s_window" in source,
         "radar must expose the current window counter")
 button = body(source, "void appBirdnetButton")
 require("setState(RADAR_IDLE)" in button, "result button must return to radar without recording")
+require("radarUiReset" in button, "result-to-radar transition must clear old result text and credits")
 require("startAttempt" in button, "button must start a bounded attempt or abort/restart")
 
 setup = body(source, "void appBirdnetSetup")
