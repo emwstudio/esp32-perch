@@ -40,6 +40,38 @@ Lyrebird 不是一台录音播放器，而是一台物理建模合成器。
 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 重新适配显示、触摸、音频和电源驱动，
 不包含 M5Stack Fire、CoreS3 或 M5Unified。
 
+## 听声识鸟（方案 A，开发中）
+
+新版采用分工方式：ESP32 录音、显示并播放 Lyrebird 合成音，MacBook 离线运行
+BirdNET、匹配物种、转换贴纸并生成中文资料。ESP32 不运行完整 BirdNET，也不通过
+Wi-Fi 传输音频。稳定版 [v1.0.0](https://github.com/emwstudio/esp32-perch/releases/tag/v1.0.0)
+不受此开发分支影响。
+
+当前已完成 MacBook 资源桥及真实模型自测；设备录音、USB/TF 事务和结果页面仍在
+实施，尚不能视为整板功能已经交付。固定 BirdNET Analyzer 2.4 模型，3 秒单声道窗口，
+初始接受阈值为 0.65；未匹配到合成音的物种不会被其他鸟种替代。
+
+安装主机资源桥依赖：
+
+```bash
+python3.14 -m venv .venv
+.venv/bin/python -m pip install \
+  'birdnet==1.6.0' 'ai-edge-litert==2.4.1' \
+  'onnxruntime==1.32.0' 'Pillow==11.3.0'
+```
+
+生成物种映射并运行主机检查：
+
+```bash
+python3 tools/generate_species_map.py
+python3 tools/verify_species_map.py
+.venv/bin/python tools/verify_birdnet_protocol.py
+.venv/bin/python tools/verify_birdnet_bridge.py
+```
+
+真实音频自测及模型/标签 SHA256、PBRD/1 帧格式、缓存字段和资料许可边界，见
+[听声识鸟协议与资源桥说明](docs/birdnet-protocol.md)。
+
 ## 硬件
 
 | 部件 | 型号 / 参数 |
