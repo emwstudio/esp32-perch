@@ -62,7 +62,7 @@ void radarUiDraw(const RadarState& state) {
     if (s_textDirty) uiDrawText(16, 12, 3, R_ACCENT, R_BG, "听声识鸟");
     if (phaseChanged) {
         uiDrawText(374, 24, 2, R_TEXT, R_BG, phaseName(state.phase));
-        uiDrawText(300, 438, 1, R_TEXT, R_BG, phaseHint(state.phase));
+        uiDrawText(300, 438, 1, R_TEXT, R_BG, state.detail ? state.detail : phaseHint(state.phase));
     }
     if (!s_canvas) {
         uiDrawText(120, 220, 2, R_TEXT, R_BG, "雷达缓冲区不足");

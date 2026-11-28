@@ -47,6 +47,14 @@ for interface in ("appBirdnetSetup", "appBirdnetLoop", "appBirdnetButton"):
 require("micRecordWindow" in source, "app must record through the verified microphone driver")
 require("linkSendPcm" in source and "linkPoll" in source, "app must send PCM and poll results")
 require("120000" in source, "inference and resource transfer need an independent timeout")
+for token in ("s_window", "s_window < 5", "s_window++", "startAttempt", "linkAbort",
+              "宿主断开或识别超时", "资料获取失败", "TF 读写失败", "暂无该鸟合成音"):
+    require(token in source, f"retry/resilience path lacks {token}")
+require("state{s_window" not in source or "s_window" in source,
+        "radar must expose the current window counter")
+button = body(source, "void appBirdnetButton")
+require("setState(RADAR_IDLE)" in button, "result button must return to radar without recording")
+require("startAttempt" in button, "button must start a bounded attempt or abort/restart")
 
 setup = body(source, "void appBirdnetSetup")
 require("chorusSetEnabled(false)" in setup, "startup must not auto-play chorus")
@@ -70,6 +78,7 @@ loop = body(main, "void loop()")
 require("appBirdnetLoop" in loop, "main loop must poll BirdNET")
 app_loop = body(source, "void appBirdnetLoop")
 require("chorusTick" in app_loop, "result mode must keep scheduling Lyrebird notes")
+require("new " not in app_loop, "main loop must not allocate memory per frame")
 for legacy in ("btnPressedFor", "PAUSE_OFF_MS", "VOL_HOLD_MS", "sleepNow", "chorusSetSlot(chorusSlot()"):
     require(legacy not in loop, f"legacy gesture/timeout remains active: {legacy}")
 
@@ -86,6 +95,9 @@ require("CACHE_QUERY" in host, "host must query TF before file transfer")
 require("FILE_META" in host and "FILE_STICKER" in host, "host must commit sticker before meta")
 require("send_file" in host and "wait_ack" in host, "host file transfer must be stop-wait")
 require("recognize_pcm" in host, "host must run offline BirdNET, not an online API")
+require("cache_status = 4" in host, "host must distinguish TF error=4 from resource download failures")
+require("DeviceAborted" in host and "except DeviceAborted" in host,
+        "host must recover from a device abort instead of exiting")
 
 if failures:
     for failure in failures:

@@ -33,32 +33,54 @@ Lyrebird 不是一台录音播放器，而是一台物理建模合成器。
 3. ESP32 使用 **Mindlin–Laje 鸟类鸣管振荡器**和音高跟踪声道模型，实时计算每一个音符。
 4. 调度器按照不同鸟类的鸣叫序列组织合唱、应答和独奏，并为每只鸟加入细微的音高、节奏和响度差异。
 
-设备中的 TF 卡用于存放**中文字体及其许可证**，不用于存放鸟叫音频。
+设备中的 TF 卡用于存放**中文字体、许可证以及识别结果贴纸/资料缓存**，不用于存放鸟叫音频样本或 BirdNET 模型。
 
 本项目移植自 [sha5b/M5Stack-Lyrebird](https://github.com/sha5b/M5Stack-Lyrebird)，
 上游基线为 `9e213a6a8a26f7b67444b732f2d28b52a0f24a46`。本仓库针对
 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 重新适配显示、触摸、音频和电源驱动，
 不包含 M5Stack Fire、CoreS3 或 M5Unified。
 
-## 听声识鸟（方案 A，开发中）
+## 听声识鸟（方案 A）
 
 新版采用分工方式：ESP32 录音、显示并播放 Lyrebird 合成音，MacBook 离线运行
 BirdNET、匹配物种、转换贴纸并生成中文资料。ESP32 不运行完整 BirdNET，也不通过
 Wi-Fi 传输音频。稳定版 [v1.0.0](https://github.com/emwstudio/esp32-perch/releases/tag/v1.0.0)
-不受此开发分支影响。
+及其二进制不受此开发分支影响。
 
-当前已完成 MacBook 资源桥及真实模型自测；设备录音、USB/TF 事务和结果页面仍在
-实施，尚不能视为整板功能已经交付。固定 BirdNET Analyzer 2.4 模型，3 秒单声道窗口，
-初始接受阈值为 0.65；未匹配到合成音的物种不会被其他鸟种替代。
+- BirdNET Analyzer 2.4，48 kHz / 16-bit / 单声道，每窗口 3 秒。
+- 初始接受阈值 `0.65`，低置信度自动进入下一窗口，最多 5 个窗口（15 秒录音）。
+- 结果页包含中文名、拉丁学名、命名者与年份、体长体重、记录月份、地区、
+  224×224 贴纸、单鸟合成动画和可见来源署名。
+- 有对应合成音时以固定 `0.5` 数字增益独奏；没有对应物种时不播放其他鸟替代。
+- 录音、上传和推理期间静音；雷达页以 10 fps 扫描，中文只在内容变化时重绘。
+- 资源下载失败、TF 读写失败、USB 上传失败和宿主超时分别显示，不静默消失。
 
-安装主机资源桥依赖：
+### 准备 MacBook 主机环境
+
+安装资源桥依赖：
 
 ```bash
 python3.14 -m venv .venv
 .venv/bin/python -m pip install \
   'birdnet==1.6.0' 'ai-edge-litert==2.4.1' \
-  'onnxruntime==1.32.0' 'Pillow==11.3.0'
+  'onnxruntime==1.32.0' 'Pillow==11.3.0' 'platformio==6.2.0'
 ```
+
+模型及标签的固定 SHA256 见 [听声识鸟协议与资源桥说明](docs/birdnet-protocol.md)。
+首次准备模型、贴纸和资料需要网络；命中 TF 配对缓存后无需重复下载。
+
+### 启动识别
+
+先连接开发板的 `USB JTAG/serial debug unit` 端口，再在 MacBook 上运行：
+
+```bash
+BIRDNET_APP_DATA="$PWD/.superpowers/birdnet-cache/models" \
+  .venv/bin/python tools/birdnet_bridge.py --listen --port /dev/cu.usbmodem3101
+```
+
+将麦克风靠近自然鸟声或测试音源，短按顶部最左侧 `IO18` 开始。识别中短按可中止并
+重新开始；结果页短按只返回雷达，不会立即录音。TF 卡保存中文字体和按物种配对的
+贴纸/资料缓存，不保存 BirdNET 模型，也不保存用于识别的鸟叫录音。
 
 生成物种映射并运行主机检查：
 
@@ -67,10 +89,11 @@ python3 tools/generate_species_map.py
 python3 tools/verify_species_map.py
 .venv/bin/python tools/verify_birdnet_protocol.py
 .venv/bin/python tools/verify_birdnet_bridge.py
+.venv/bin/python tools/verify_app_birdnet.py
+.venv/bin/python tools/verify_birdnet_ui.py
 ```
 
-真实音频自测及模型/标签 SHA256、PBRD/1 帧格式、缓存字段和资料许可边界，见
-[听声识鸟协议与资源桥说明](docs/birdnet-protocol.md)。
+实机验证结果和识别限制见 [验证记录](docs/birdnet-validation.md)。
 
 ## 硬件
 
@@ -81,13 +104,15 @@ python3 tools/verify_species_map.py
 | 触摸 | CST9220 电容触摸，I²C |
 | 音频 | ES8311 编解码器与扬声器功放，I²S / I²C |
 | 电源 | AXP2101 电源管理 |
-| 存储 | TF 卡，保存中文字体及许可证 |
+| 存储 | TF 卡，保存中文字体、许可证和按物种配对的贴纸/资料缓存 |
 
 TF 使用 SPI2（SCK 2、MISO 3、MOSI 1、CS 41），AMOLED 使用 SPI3。
 
 ## 操作说明
 
-屏幕底部从左到右是“上一只、模式、下一只”三个触摸区域：
+以下触摸操作仅适用于稳定的 v1.0.0；听声识鸟版本改为 GPIO18 控制，固定 50% 音量，底部不显示按钮。
+
+v1.0.0 屏幕底部从左到右是“上一只、模式、下一只”三个触摸区域：
 
 | 区域 | 短按 | 长按 |
 | --- | --- | --- |
@@ -101,7 +126,7 @@ TF 使用 SPI2（SCK 2、MISO 3、MOSI 1、CS 41），AMOLED 使用 SPI3。
 - 第 2–2424 位各对应一种鸟类，由四只鸟演唱。
 - 群鸟合唱位置本身就是合唱，因此短按“模式”无效。
 
-当前默认音量为 **0%**，试听时请长按“下一只”逐步提高音量。
+v1.0.0 的默认音量仍为 **0%**，试听时请长按“下一只”逐步提高音量；听声识鸟版本没有该调节入口。
 
 暂停一分钟后，设备会关闭音频、屏幕并请求 AXP2101 关机。如果关机调用返回，
 下一次触摸只唤醒屏幕，仍保持暂停；如果电源已经切断，下次冷启动会回到群鸟合唱。

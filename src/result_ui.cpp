@@ -71,7 +71,7 @@ TextFitResult resultUiText(int16_t x, int16_t y, int16_t width, int16_t height,
     return TextFitResult::FAILED;
 }
 
-void resultUiDraw(const CacheEntry& entry, float confidence) {
+void resultUiDraw(const CacheEntry& entry, float confidence, const char* status) {
     displayGfx().fillScreen(C_BG);
     displayGfx().fillRect(0, RESULT_HEADER_H - 2, 480, 2, C_ACCENT);
 
@@ -115,7 +115,8 @@ void resultUiDraw(const CacheEntry& entry, float confidence) {
         panelMessage(RESULT_RIGHT_X, "暂无合成音");
     }
 
-    resultUiText(12, 388, 456, 16, entry.hasSticker ? "资料已缓存" : "资料降级", 1, 1, C_TEXT);
+    resultUiText(12, 388, 456, 16, status ? status : (entry.hasSticker ? "资料已缓存" : "资料降级"),
+                 1, 1, C_TEXT);
     resultUiText(12, 408, 456, 16, entry.stickerCredit, 1, 1, C_TEXT);
     resultUiText(12, 428, 456, 16, entry.dataCredit, 1, 1, C_TEXT);
     resultUiText(12, 452, 456, 16, "GPIO18 返回雷达", 1, 1, C_TEXT);

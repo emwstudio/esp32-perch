@@ -15,6 +15,7 @@ struct RadarState {
     uint8_t maxWindows = 5;
     float bestConfidence = 0.0f;
     uint32_t frame = 0;
+    const char* detail = nullptr;
 };
 
 void radarUiDraw(const RadarState& state);

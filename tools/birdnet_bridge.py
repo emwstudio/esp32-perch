@@ -306,6 +306,10 @@ def make_cache(scientific_name: str, output_root=None) -> dict:
             "metadata": metadata}
 
 
+class DeviceAborted(Exception):
+    pass
+
+
 class SerialBirdnetHost:
     def __init__(self, port_name):
         import serial
@@ -378,7 +382,7 @@ class SerialBirdnetHost:
             if frame is None:
                 break
             if frame.type == self.ABORT:
-                raise RuntimeError("device aborted transaction")
+                raise DeviceAborted("device aborted transaction")
             if frame.type == self.LOG:
                 print(frame.payload.decode("utf-8", errors="replace"), flush=True)
                 continue
@@ -509,7 +513,7 @@ class SerialBirdnetHost:
                     self.send_file(FILE_META, recognition.scientific_name, cached["meta"])
                     cache_status = 0
                 except Exception as error:
-                    cache_status = 3
+                    cache_status = 4 if "error=4" in str(error) else 3
                     print(f"resource error: {error}", flush=True)
             else:
                 cache_status = 0
@@ -520,16 +524,23 @@ class SerialBirdnetHost:
             frame = self.next_frame()
             if frame is None:
                 raise TimeoutError("no frames from device")
-            if frame.type == self.REC_START:
-                self.handle_rec_start(frame)
-            elif frame.type == self.REC_DATA:
-                self.handle_rec_data(frame)
-            elif frame.type == self.REC_END:
-                self.handle_rec_end(frame)
-            elif frame.type == self.ABORT:
-                raise RuntimeError("device aborted")
-            elif frame.type == self.LOG:
-                print(frame.payload.decode("utf-8", errors="replace"), flush=True)
+            try:
+                if frame.type == self.REC_START:
+                    self.handle_rec_start(frame)
+                elif frame.type == self.REC_DATA:
+                    self.handle_rec_data(frame)
+                elif frame.type == self.REC_END:
+                    self.handle_rec_end(frame)
+                elif frame.type == self.ABORT:
+                    raise DeviceAborted("device aborted")
+                elif frame.type == self.LOG:
+                    print(frame.payload.decode("utf-8", errors="replace"), flush=True)
+            except DeviceAborted:
+                self.rec_transaction = None
+                self.rec_size = 0
+                self.rec_expected_sequence = 1
+                self.pcm = bytearray()
+                print("device transaction aborted; listening again", flush=True)
 
 
 def main():

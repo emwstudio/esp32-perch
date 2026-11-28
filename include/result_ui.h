@@ -21,4 +21,4 @@ enum class TextFitResult : uint8_t {
 TextFitResult resultUiText(int16_t x, int16_t y, int16_t width, int16_t height,
                            const char* text, uint8_t maxSize, uint8_t minSize,
                            uint16_t color);
-void resultUiDraw(const CacheEntry& entry, float confidence);
+void resultUiDraw(const CacheEntry& entry, float confidence, const char* status = nullptr);
