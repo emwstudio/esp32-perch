@@ -14,6 +14,9 @@
 #endif
 #include "syrinx.h"
 #include "ui.h"
+#if LYREBIRD_MIC_TEST
+#include "mic_input.h"
+#endif
 
 #define AMOLED_BRIGHTNESS 200
 #define VOL_HOLD_MS 300
@@ -46,7 +49,25 @@ void setup() {
     uiInit();
     audioInit();
     chorusInit();
+#if LYREBIRD_MIC_TEST
+    uint8_t* capture = micWindowBuffer();
+    const size_t captured = capture ? micRecordWindow(
+        MIC_SAMPLE_RATE, MIC_WINDOW_MS, capture, MIC_WINDOW_BYTES) : 0;
+    Serial.printf("MICPCM %u\n", (unsigned)captured);
+    if (captured) {
+        Serial.write(capture, captured);
+        Serial.flush();
+    }
+    Serial.println("MICPCM END");
+    if (captured == MIC_WINDOW_BYTES) {
+        chorusSetSlot(1);
+        chorusSetMode(MODE_SOLO);
+        audioSetVolume(BIRDNET_RESULT_VOLUME);
+        audioSetRunning(true);
+    }
+#else
     audioSetRunning(true);
+#endif
 
     uiFullRedraw();
 }

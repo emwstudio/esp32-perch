@@ -3,9 +3,12 @@
 #include <stdint.h>
 
 #define AUDIO_SAMPLE_RATE 22050
+#define BIRDNET_RESULT_VOLUME 0.5f
 
 void audioInit();
 void audioSetRunning(bool on);
+void audioEnterSafeSilence();
+bool audioRestorePlayback();
 void audioSetVolume(float v);
 float audioGetVolume();
 

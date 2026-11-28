@@ -22,6 +22,7 @@ constexpr int8_t I2S_MCLK = 42;
 constexpr int8_t I2S_BCLK = 9;
 constexpr int8_t I2S_LRCK = 45;
 constexpr int8_t I2S_DOUT = 8;
+constexpr int8_t I2S_DIN = 10;
 constexpr int8_t PA_CTRL = 46;
 
 constexpr int8_t SD_SCK = 2;

@@ -45,6 +45,12 @@ static bool writeSilence() {
     return s_i2s.write((const uint8_t*)s_silence, sizeof(s_silence)) == sizeof(s_silence);
 }
 
+static bool startPlaybackBus() {
+    s_i2s.setPins(board::I2S_BCLK, board::I2S_LRCK, board::I2S_DOUT, -1, board::I2S_MCLK);
+    return s_i2s.begin(I2S_MODE_STD, AUDIO_SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT,
+                       I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH);
+}
+
 static bool codecInit() {
     s_codec = es8311_create(0, ES8311_ADDRRES_0);
     if (!s_codec) return false;
@@ -104,10 +110,7 @@ void audioInit() {
     pinMode(board::PA_CTRL, OUTPUT);
     digitalWrite(board::PA_CTRL, LOW);
 
-    s_i2s.setPins(board::I2S_BCLK, board::I2S_LRCK, board::I2S_DOUT, -1, board::I2S_MCLK);
-    const bool i2sOk = s_i2s.begin(
-        I2S_MODE_STD, AUDIO_SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT,
-        I2S_SLOT_MODE_STEREO, I2S_STD_SLOT_BOTH);
+    const bool i2sOk = startPlaybackBus();
     if (!i2sOk) {
         Serial.println("audio: I2S init failed");
         return;
@@ -157,6 +160,40 @@ void audioSetRunning(bool on) {
     }
     es8311_voice_mute(s_codec, true);
     digitalWrite(board::PA_CTRL, LOW);
+}
+
+void audioEnterSafeSilence() {
+    s_running = false;
+    if (!waitAudioIdle()) Serial.println("audio: safe silence idle timeout");
+    syrinxPanic();
+    if (s_ready && !writeSilence()) Serial.println("audio: safe silence prime failed");
+    if (s_codec) es8311_voice_mute(s_codec, true);
+    digitalWrite(board::PA_CTRL, LOW);
+    s_ready = false;
+    s_i2s.end();
+}
+
+bool audioRestorePlayback() {
+    if (s_ready) return true;
+    if (!s_codec && !codecInit()) {
+        audioFault("restore ES8311 init failed");
+        return false;
+    }
+    if (!startPlaybackBus()) {
+        audioFault("restore I2S init failed");
+        return false;
+    }
+    s_ready = true;
+    if (!writeSilence()) {
+        audioFault("restore I2S silence failed");
+        s_i2s.end();
+        return false;
+    }
+    es8311_voice_mute(s_codec, true);
+    digitalWrite(board::PA_CTRL, LOW);
+    s_running = false;
+    s_idleAck = true;
+    return true;
 }
 
 void audioSetVolume(float v) {
