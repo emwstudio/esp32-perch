@@ -523,7 +523,8 @@ class SerialBirdnetHost:
         while True:
             frame = self.next_frame()
             if frame is None:
-                raise TimeoutError("no frames from device")
+                print("waiting for device...", flush=True)
+                continue
             try:
                 if frame.type == self.REC_START:
                     self.handle_rec_start(frame)

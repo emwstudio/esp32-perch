@@ -99,6 +99,7 @@ require("recognize_pcm" in host, "host must run offline BirdNET, not an online A
 require("cache_status = 4" in host, "host must distinguish TF error=4 from resource download failures")
 require("DeviceAborted" in host and "except DeviceAborted" in host,
         "host must recover from a device abort instead of exiting")
+require("waiting for device" in host, "idle serial listening must not exit after 30 seconds")
 
 if failures:
     for failure in failures:
