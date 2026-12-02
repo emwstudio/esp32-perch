@@ -17,6 +17,7 @@ PERCH 是一个基于 ESP32-S3 的系列项目，使用 2.16 英寸 AMOLED 屏�
 | --- | --- |
 | [![X 视频讲解](https://img.shields.io/badge/X-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-000000?logo=x&logoColor=white)](https://x.com/emwstudio) | **X**：<https://x.com/emwstudio> |
 | [![B 站视频讲解](https://img.shields.io/badge/B%E7%AB%99-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-00A1D6?logo=bilibili&logoColor=white)](https://space.bilibili.com/492428186) | **B 站**：<https://space.bilibili.com/492428186> |
+| [![YouTube 视频讲解](https://img.shields.io/badge/YouTube-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@emw_studio) | **YouTube**：<https://www.youtube.com/@emw_studio> |
 
 ## 系列版本与素材
 
