@@ -1,6 +1,6 @@
 # PERCH｜ESP32 小鸟雷达与鸟叫合成器
 
-PERCH 是一个基于 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 的系列项目：
+PERCH 是一个基于 ESP32-S3 的系列项目，使用 2.16 英寸 AMOLED 屏幕：
 
 - **v1.0｜鸟叫合成器**：用鸟类鸣管物理模型实时合成 2423 种鸟叫，提供中文界面、群鸟合唱、单鸟应答和独奏。
 - **v1.1｜小鸟雷达**：用麦克风听取鸟叫，在 Mac 上运行 BirdNET 识别种类，再让 ESP32 显示中文资料和贴纸，并播放 Lyrebird 实时合成的鸟叫。
@@ -13,8 +13,8 @@ PERCH 是一个基于 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 的系列项目�
 
 | 版本 | 主要功能 | 视频与图片素材 |
 | --- | --- | --- |
-| **v1.0（固件标签 v1.0.0）** | 2423 种鸟叫、中文界面、群鸟合唱、单鸟应答、独奏、触摸操作 | [Demo 视频](docs/demo.mp4) · [X 讲解视频](https://x.com/emwstudio/status/2126305624686567730?a=bM70ojfpan2mDwvsY24&s=20) · [B 站讲解视频](https://www.bilibili.com/video/BV1zP1xzvEqb/?share_source=copy_web&vd_source=418252ddd8181872ba3f7b04bec32dee) |
-| **v1.1（`feature/birdnet-listen` 分支）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · Demo 视频待发布 · 讲解视频待发布 |
+| **v1.0（固件标签 v1.0.0）** | 2423 种鸟叫、中文界面、群鸟合唱、单鸟应答、独奏、触摸操作 | [GIF 预览](docs/demo.gif) · [Demo 视频](docs/demo.mp4) · [![X 讲解视频](https://img.shields.io/badge/X-%E8%AE%B2%E8%A7%A3-000000?logo=x&logoColor=white)](https://x.com/emwstudio/status/2126305624686567730?a=bM70ojfpan2mDwvsY24&s=20) · [![B 站讲解视频](https://img.shields.io/badge/B%E7%AB%99-%E8%AE%B2%E8%A7%A3-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1zP1xzvEqb/?share_source=copy_web&vd_source=418252ddd8181872ba3f7b04bec32dee) |
+| **v1.1（`main` 分支）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · Demo 视频待发布 · 讲解视频待发布 |
 
 ### v1.1 实机效果图
 
@@ -22,9 +22,9 @@ PERCH 是一个基于 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 的系列项目�
 
 ### v1.0 Demo
 
-[![esp32-perch v1.0 实机演示](docs/demo-poster.jpg)](docs/demo.mp4)
+[![esp32-perch v1.0 实机演示 GIF](docs/demo.gif)](docs/demo.mp4)
 
-**[点击封面观看 v1.0 Demo（约 14 秒，含声音）](docs/demo.mp4)**
+**[点击动画观看完整 v1.0 Demo（约 14 秒，含声音）](docs/demo.mp4)**。GIF 仅用于静音预览。
 
 ## v1.1：小鸟雷达
 
@@ -51,7 +51,7 @@ PERCH 是一个基于 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 的系列项目�
 
 #### 1. 准备硬件
 
-- Waveshare ESP32-S3-Touch-AMOLED-2.16 开发板与 TF 卡。
+- ESP32-S3 AMOLED 开发板（480×480）与 TF 卡，具体引脚见硬件章节。
 - 一台运行 macOS 的 MacBook，当前版本在 macOS 上验证。
 - DJI Mic Mini 接收器与麦克风；本期手动起停识别使用 `PERCH_AUDIO_INPUT=dji`。
 - 开发板和 Mac 连接同一路由器。首次烧录需要一次 USB，之后可由电池供电并通过局域网工作。
@@ -61,7 +61,7 @@ PERCH 是一个基于 **Waveshare ESP32-S3-Touch-AMOLED-2.16** 的系列项目�
 ```bash
 git clone https://github.com/emwstudio/esp32-perch.git
 cd esp32-perch
-git switch feature/birdnet-listen
+git switch main
 ```
 
 v1.1 需要根据自己的 Wi-Fi 和输入设备从源码构建，**不要直接烧录仓库中供 v1.0 使用的旧合并镜像**，也不要提交包含个人路由器凭据的固件。
@@ -149,7 +149,7 @@ Lyrebird 不是录音播放器，而是物理建模合成器：
 3. ESP32 使用 **Mindlin–Laje 鸟类鸣管振荡器**和音高跟踪声道模型，实时计算每一个音符。
 4. 调度器按照不同鸟类的鸣叫序列组织合唱、应答和独奏，并加入细微的音高、节奏和响度差异。
 
-本项目移植自 [sha5b/M5Stack-Lyrebird](https://github.com/sha5b/M5Stack-Lyrebird)，上游基线为 `9e213a6a8a26f7b67444b732f2d28b52a0f24a46`。本仓库针对 Waveshare 目标板重新适配显示、触摸、音频和电源驱动，不包含 M5Stack Fire、CoreS3 或 M5Unified。
+本项目移植自 [sha5b/M5Stack-Lyrebird](https://github.com/sha5b/M5Stack-Lyrebird)，上游基线为 `9e213a6a8a26f7b67444b732f2d28b52a0f24a46`。本仓库针对 ESP32-S3 目标板重新适配显示、触摸、音频和电源驱动，不包含 M5Stack Fire、CoreS3 或 M5Unified。
 
 ### v1.0 复现
 
