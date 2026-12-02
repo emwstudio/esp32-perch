@@ -14,7 +14,7 @@
 
 - Keep `v1.0.0` and its binaries immutable; develop only on `feature/birdnet-listen`.
 - No full on-device BirdNET, no Wi-Fi audio stream, no whole sticker repository download.
-- BirdNET uses V2.4.0, sigmoid scores, 3-second windows, 0.65 initial threshold, at most five windows.
+- BirdNET uses V2.4.0, sigmoid scores, 3-second windows, 0.60 initial threshold, at most five windows.
 - Result volume is `audioSetVolume(0.5f)` with `CODEC_VOLUME=85`; recording and inference are silent.
 - Start in radar mode, never auto-start the legacy chorus, and disable legacy volume gestures and pause-timeout logic during identification.
 - `speciesIndex` is signed 32-bit; unknown synthesis is `-1`, never substitute another bird.
@@ -376,7 +376,7 @@ Expected: FAIL because retry caps and offline degradation are incomplete.
 
 - [ ] **Step 3: Implement bounded retries and final degradation**
 
-Preserve the 0.65 threshold and 15 seconds of total recording. Report separate recognition, transport, inference, resource and TF failures. No automatic LRU in v1.
+Preserve the 0.60 threshold and 15 seconds of total recording. Report separate recognition, transport, inference, resource and TF failures. No automatic LRU in v1.
 
 - [ ] **Step 4: Run the complete regression suite**
 

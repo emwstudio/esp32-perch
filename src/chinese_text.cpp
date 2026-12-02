@@ -5,6 +5,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include FT_MULTIPLE_MASTERS_H
+#include <freetype/ftsynth.h>
 #include <SdFat.h>
 #include <SPI.h>
 
@@ -19,6 +20,7 @@ FT_Library s_library = nullptr;
 FT_Face s_face = nullptr;
 FT_StreamRec s_stream = {};
 bool s_ready = false;
+uint32_t s_fontWeight = 400;
 uint16_t s_pixels[480 * 64];
 
 const char* const FONT_PATHS[] = {
@@ -68,10 +70,7 @@ FT_Error openFont(const char* path) {
     args.flags = FT_OPEN_STREAM;
     args.stream = &s_stream;
     FT_Error error = FT_Open_Face(s_library, &args, 0, &s_face);
-    if (error == FT_Err_Ok && FT_HAS_MULTIPLE_MASTERS(s_face)) {
-        FT_Fixed weight = 400 * 65536;
-        error = FT_Set_Var_Design_Coordinates(s_face, 1, &weight);
-    }
+    if (error == FT_Err_Ok) s_fontWeight = 400;
     return error;
 }
 
@@ -144,11 +143,19 @@ CachedGlyph* findCachedGlyph(uint32_t codepoint) {
 }
 
 CachedGlyph* cachedGlyph(uint32_t codepoint, uint8_t size) {
-    return size == 2 && s_cacheBuilt ? findCachedGlyph(codepoint) : nullptr;
+    return size == 2 && s_cacheBuilt && s_fontWeight == 400 ? findCachedGlyph(codepoint) : nullptr;
+}
+
+bool setFontWeight(uint16_t weight) {
+    if (!s_face || weight < 100 || weight > 900) return false;
+    s_fontWeight = weight;
+    return true;
 }
 
 void ensureGlyphCache() {
     if (s_cacheBuilt || !s_face) return;
+    const uint32_t previousWeight = s_fontWeight;
+    setFontWeight(400);
     s_cacheBuilt = true;
     FT_Set_Pixel_Sizes(s_face, 0, fontPixels(2));
     s_cacheHeight = s_face->size->metrics.height >> 6;
@@ -185,7 +192,12 @@ void ensureGlyphCache() {
         entry.pixels = pixels;
     }
     Serial.printf("font: cached %u glyphs\n", (unsigned)s_glyphCacheCount);
+    setFontWeight(previousWeight);
 }
+}
+
+bool chineseTextSetWeight(uint16_t weight) {
+    return setFontWeight(weight);
 }
 
 void chineseTextBegin() {
@@ -231,7 +243,9 @@ int chineseTextWidth(const char* text, uint8_t size) {
             width += cached->advance;
             continue;
         }
-        if (FT_Load_Char(s_face, codepoint, FT_LOAD_DEFAULT) != FT_Err_Ok) break;
+        const FT_Int32 loadFlags = s_fontWeight > 400 ? FT_LOAD_RENDER : FT_LOAD_DEFAULT;
+        if (FT_Load_Char(s_face, codepoint, loadFlags) != FT_Err_Ok) break;
+        if (s_fontWeight > 400) FT_GlyphSlot_Embolden(s_face->glyph);
         width += s_face->glyph->advance.x >> 6;
     }
     return width;
@@ -245,7 +259,9 @@ int renderText(uint16_t* pixels, int bufferWidth, int bufferHeight,
     const int width = chineseTextWidth(text, size);
     if (width <= 0 || x < 0 || y < 0 || x + width > bufferWidth) return 0;
     if (FT_Set_Pixel_Sizes(s_face, 0, fontPixels(size)) != FT_Err_Ok) return 0;
-    const int height = size == 2 ? s_cacheHeight : (s_face->size->metrics.height >> 6);
+    const int height = size == 2 && s_fontWeight == 400
+                           ? s_cacheHeight
+                           : (s_face->size->metrics.height >> 6);
     if (height <= 0 || y + height > bufferHeight) return 0;
     for (int row = 0; row < height; row++) {
         for (int col = 0; col < width; col++) {
@@ -253,7 +269,9 @@ int renderText(uint16_t* pixels, int bufferWidth, int bufferHeight,
         }
     }
 
-    const int baseline = size == 2 ? s_cacheBaseline : (s_face->size->metrics.ascender >> 6);
+    const int baseline = size == 2 && s_fontWeight == 400
+                             ? s_cacheBaseline
+                             : (s_face->size->metrics.ascender >> 6);
     int penX = 0;
     uint16_t written = 0;
     FT_Error error = FT_Err_Ok;
@@ -278,6 +296,7 @@ int renderText(uint16_t* pixels, int bufferWidth, int bufferHeight,
         } else {
             error = FT_Load_Char(s_face, codepoint, FT_LOAD_RENDER);
             if (error != FT_Err_Ok) break;
+            if (s_fontWeight > 400) FT_GlyphSlot_Embolden(s_face->glyph);
             const FT_GlyphSlot glyph = s_face->glyph;
             bitmapLeft = glyph->bitmap_left;
             bitmapTop = glyph->bitmap_top;
@@ -324,5 +343,11 @@ void chineseTextDraw(int16_t x, int16_t y, uint8_t size, uint16_t fg, uint16_t b
 #if LYREBIRD_DEBUG_TOUCH
     if (y >= 384) Serial.printf("font direct: x=%d y=%d w=%d h=%d\n", x, y, width, height);
 #endif
-    if (width > 0) displayGfx().draw16bitRGBBitmap(x, y, s_pixels, width, height);
+    if (width > 0) {
+        for (int row = 1; row < height; row++) {
+            memmove(s_pixels + row * width, s_pixels + row * 480,
+                    (size_t)width * sizeof(uint16_t));
+        }
+        displayGfx().draw16bitRGBBitmap(x, y, s_pixels, width, height);
+    }
 }

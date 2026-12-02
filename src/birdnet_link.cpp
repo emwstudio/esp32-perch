@@ -1,6 +1,8 @@
 #include "birdnet_link.h"
 
 #include <Arduino.h>
+#include <WiFi.h>
+#include <ESPmDNS.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,6 +48,43 @@ uint16_t expectedSequence = 0;
 uint32_t receivedBytes = 0;
 bool s_resultReady = false;
 LinkResult s_result;
+WiFiServer s_server(8765);
+WiFiClient s_client;
+bool s_mdnsStarted = false;
+uint32_t s_lastWifiStatusLog = 0;
+
+void serviceClient() {
+    if (WiFi.status() != WL_CONNECTED && millis() - s_lastWifiStatusLog >= 5000) {
+        s_lastWifiStatusLog = millis();
+        Serial.printf("link: WiFi status=%d\n", (int)WiFi.status());
+    }
+    if (WiFi.status() == WL_CONNECTED && !s_mdnsStarted) {
+        s_mdnsStarted = MDNS.begin("perch");
+        Serial.printf("link: ip=%s\n", WiFi.localIP().toString().c_str());
+        Serial.printf("link: mdns=%s\n", s_mdnsStarted ? "perch.local" : "failed");
+        if (s_mdnsStarted) MDNS.addService("pbrd", "tcp", 8765);
+    }
+    if (s_client && s_client.connected()) return;
+    if (s_client) s_client.stop();
+    s_client = s_server.available();
+    if (s_client) s_client.setNoDelay(true);
+}
+
+int linkAvailable() {
+    serviceClient();
+    return s_client ? s_client.available() : 0;
+}
+
+int linkRead() {
+    serviceClient();
+    return s_client ? s_client.read() : -1;
+}
+
+size_t linkWrite(const uint8_t* data, size_t length) {
+    serviceClient();
+    if (!s_client || !s_client.connected()) return 0;
+    return s_client.write(data, length);
+}
 
 uint16_t read16(const uint8_t* data) {
     return (uint16_t)data[0] | ((uint16_t)data[1] << 8);
@@ -84,9 +123,9 @@ bool readExact(uint8_t* output, size_t length, uint32_t timeoutMs) {
     size_t received = 0;
     s_lastReadReceived = 0;
     while (received < length) {
-        const int available = Serial.available();
+        const int available = linkAvailable();
         if (available > 0) {
-            const int value = Serial.read();
+            const int value = linkRead();
             if (value >= 0) {
                 if (output) output[received] = (uint8_t)value;
                 received++;
@@ -101,7 +140,7 @@ bool readExact(uint8_t* output, size_t length, uint32_t timeoutMs) {
 }
 
 bool sendBytes(const uint8_t* data, size_t length) {
-    return Serial.write(data, length) == length;
+    return linkWrite(data, length) == length;
 }
 
 bool sendFrame(uint8_t type, uint32_t transaction, uint16_t sequence,
@@ -147,7 +186,7 @@ bool readFrame(Frame& frame, uint32_t timeoutMs = 2) {
             const int written = snprintf(message, sizeof(message),
                                          "link: payload timeout type=%u bytes=%lu got=%lu avail=%d",
                                          s_header[5], (unsigned long)length,
-                                         (unsigned long)s_lastReadReceived, Serial.available());
+                                         (unsigned long)s_lastReadReceived, linkAvailable());
             if (written > 0) sendFrame(LOG, 0, 0, (const uint8_t*)message, written);
             return false;
         }
@@ -182,9 +221,10 @@ void sendNack(uint8_t originalType, uint32_t transaction, uint16_t sequence,
 }
 
 bool waitAck(uint8_t originalType, uint32_t transaction, uint16_t sequence,
-             uint32_t offset, uint32_t timeoutMs) {
+             uint32_t offset, uint32_t timeoutMs, void (*onProgress)() = nullptr) {
     const uint32_t start = millis();
     while (millis() - start < timeoutMs) {
+        if (onProgress) onProgress();
         if (!readFrame(s_frame, 20)) continue;
         if (s_frame.type != ACK && s_frame.type != NACK) continue;
         if (s_frame.transaction != transaction || s_frame.payloadLength != 8) continue;
@@ -338,9 +378,18 @@ void linkInit() {
     cacheInit();
     resetTransaction();
     s_resultReady = false;
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    if (strlen(PERCH_WIFI_SSID)) {
+        WiFi.begin(PERCH_WIFI_SSID, PERCH_WIFI_PASSWORD);
+    } else {
+        WiFi.begin();
+    }
+    s_server.begin();
+    Serial.println("link: joining router LAN as perch.local:8765");
 }
 
-bool linkSendPcm(const uint8_t* data, size_t length) {
+bool linkSendPcm(const uint8_t* data, size_t length, void (*onProgress)()) {
     if (!data || length != 288000) return false;
     const uint32_t transaction = ++s_pcmTransaction;
     if (transaction == 0) return false;
@@ -350,20 +399,25 @@ bool linkSendPcm(const uint8_t* data, size_t length) {
     write32(startPayload + 4, length);
     write32(startPayload + 8, crc);
     if (!sendFrame(REC_START, transaction, 0, startPayload, sizeof(startPayload)) ||
-        !waitAck(REC_START, transaction, 0, 0, 1500)) return false;
+        !waitAck(REC_START, transaction, 0, 0, 1500, onProgress)) return false;
     uint16_t sequence = 1;
     uint32_t offset = 0;
     while (offset < length) {
         const uint32_t wanted = length - offset > 2048 ? 2048 : length - offset;
+        if (onProgress) onProgress();
         if (!sendFrame(REC_DATA, transaction, sequence, data + offset, wanted) ||
-            !waitAck(REC_DATA, transaction, sequence, offset + wanted, 1500)) return false;
+            !waitAck(REC_DATA, transaction, sequence, offset + wanted, 1500, onProgress)) return false;
         offset += wanted;
         sequence++;
     }
     uint8_t crcPayload[4];
     write32(crcPayload, crc);
     return sendFrame(REC_END, transaction, sequence, crcPayload, sizeof(crcPayload)) &&
-           waitAck(REC_END, transaction, sequence, length, 1500);
+           waitAck(REC_END, transaction, sequence, length, 1500, onProgress);
+}
+
+void linkService() {
+    serviceClient();
 }
 
 void linkPoll() {

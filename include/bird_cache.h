@@ -21,6 +21,7 @@ struct CacheEntry {
     char zh[64];
     char en[64];
     char scientific[48];
+    char matchScientific[48];
     char authority[64];
     char length[24];
     char mass[24];

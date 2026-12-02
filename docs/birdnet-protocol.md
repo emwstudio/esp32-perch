@@ -38,7 +38,7 @@ $BIRDNET_APP_DATA/acoustic-models/v2.4/tf/labels/en_us.txt
 | `model-fp32.tflite` | 51726412 | `55f3e4055b1a13bfa9a2452731d0d34f6a02d6b775a334362665892794165e4c` |
 | `labels/en_us.txt` | 259740 | `b50b77b7c3dfe40cd637e8cccdca0173a0a4ddee8867b830ff3c1a566f477f16` |
 
-`recognize_pcm()` 使用 `birdnet.load("acoustic", "2.4", "tf", library="litert")`，`apply_sigmoid=True`、`sigmoid_sensitivity=1.0` 为推理默认值。每次输入只取 top-1；宿主桥返回该结果及其 sigmoid 置信度，应用层以 `0.65` 作为初始接受阈值。`--cache` 也只在大于等于该阈值时生成资源。
+`recognize_pcm()` 使用 `birdnet.load("acoustic", "2.4", "tf", library="litert")`，`apply_sigmoid=True`、`sigmoid_sensitivity=1.0` 为推理默认值。每次输入取 top-5，排除非鸟类并优先选择有合成音或贴纸及中文资料完整的最高置信度鸟种；宿主桥返回该结果及其 sigmoid 置信度，应用层以 `0.60` 作为统一接受阈值。`--cache` 也只在大于等于该阈值时生成资源。
 
 ## 3. 音频输入
 
@@ -127,7 +127,7 @@ USB 断开、GPIO18 中止、宿主退出、超时和重连都必须结束旧事
 - 每次 GPIO18 新尝试从第 1 窗口开始，低置信度才自动进入下一窗口，最多 5 个窗口；高置信度但无合成音时不做无意义重试。
 - PCM 每块 ACK 超时为 1.5 秒；结果与资源传输总等待上限为 120 秒。文件传输期间保持接收，不因固定的 30 秒默认值提前中止。
 - `cacheStatus=0` 表示缓存命中或文件已提交，`3` 表示资源下载/生成失败，`4` 表示设备 TF 读写失败（协议 `error=4`）。
-- 低置信度最终结果页显示“置信度不足 未播放”；无合成音显示“暂无该鸟合成音”，不能播放其他鸟。
+- 已进入结果页且该鸟有合成音时直接播放，不再以 60% 置信度额外阻止播放；无合成音显示“暂无该鸟合成音”，不能播放其他鸟。
 - 结果页 GPIO18 只返回雷达；识别中 GPIO18 中止当前事务并从第 1 窗口重新录音。
 
 ## 5. 物种映射

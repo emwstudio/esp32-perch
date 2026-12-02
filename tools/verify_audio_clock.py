@@ -73,12 +73,19 @@ if restore:
 mic_h = text("include/mic_input.h")
 require("micRecordWindow" in mic_h, "mic_input.h lacks micRecordWindow")
 require("micWindowBuffer" in mic_h, "mic_input.h lacks reusable window buffer")
+require("void (*onProgress)()" in mic_h, "recording must accept a radar progress callback")
 require("288000" in mic_h, "microphone window must be 288000 bytes")
 
 mic = text("src/mic_input.cpp")
 record = function_body(mic, "size_t micRecordWindow(")
 if mic:
-    for token in ("MIC_SAMPLE_RATE", "I2S_SLOT_MODE_MONO", "GAIN_30DB", "MALLOC_CAP_SPIRAM",
+    require("#define GAIN_33DB 10" in mic,
+            "ES7210 baseline gain must remain the verified 33 dB value 10")
+    require("regWrite(0x02, 0x81)" in mic,
+            "ES7210 clock setup must restore the verified baseline after the A/B experiment")
+    require("regWrite(0x06, 0x04)" in mic,
+            "ES7210 power-down register must restore the verified baseline after the A/B experiment")
+    for token in ("MIC_SAMPLE_RATE", "I2S_SLOT_MODE_MONO", "GAIN_33DB", "MALLOC_CAP_SPIRAM",
                   "heap_caps_malloc", "WARMUP_MS", "s_raw[i]", "audioEnterSafeSilence",
                   "audioRestorePlayback"):
         require(token in mic, f"mic input lacks {token}")
@@ -91,6 +98,7 @@ if record:
     require("finish:" in record, "recording needs one cleanup path")
     require(record.rfind("audioRestorePlayback") > record.find("finish:"),
             "cleanup must restore 22.05 kHz playback or safe silence")
+    require("onProgress();" in record, "recording must service the radar while RX is blocked")
 
 platform = text("platformio.ini")
 require(re.search(r"LYREBIRD_MIC_TEST=0", platform) is not None,
@@ -100,10 +108,14 @@ main = text("src/main.cpp")
 require("appBirdnetSetup" in main and "appBirdnetLoop" in main,
         "main must delegate microphone capture and playback to the BirdNET app")
 app = text("src/app_birdnet.cpp")
-require("micRecordWindow" in app, "BirdNET app must capture a real microphone window")
-require("linkSendPcm" in app, "BirdNET app must export PCM through the bounded USB protocol")
-require("chorusSetSlot(result.speciesIndex)" in app, "playback must select the matched species")
-require("chorusSetMode(MODE_SOLO)" in app, "playback must use matched solo, not chorus")
+require("app: manual record begin" in app and "app: manual record end" in app,
+        "BirdNET app must delegate bounded manual capture to the DJI host")
+require("linkSendPcm" not in app,
+        "manual DJI mode must not upload the obsolete fixed-size board PCM window")
+require("chorusSetSlot(result.speciesIndex + 1)" in app,
+        "playback must select the matched species past the all-birds slot")
+require("chorusSetMode(MODE_CHORUS)" in app,
+        "playback must reuse V1.0 single-species chorus timing")
 require("audioSetVolume(BIRDNET_RESULT_VOLUME)" in app, "playback must restore 50% volume")
 
 if failures:

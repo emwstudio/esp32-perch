@@ -104,6 +104,12 @@ int main() {
 
 
 def main():
+    build_config = (ROOT / "platformio.ini").read_text(encoding="utf-8")
+    renderer = (ROOT / "src" / "chinese_text.cpp").read_text(encoding="utf-8")
+    if "FT_GlyphSlot_Embolden" not in renderer:
+        raise AssertionError("title bold must use the target-supported FT_GlyphSlot_Embolden path")
+    if "-DTT_CONFIG_OPTION_GX_VAR_SUPPORT" in build_config:
+        raise AssertionError("OpenFontRender removes ttgxvar.c/.h; GX_VAR_SUPPORT cannot be enabled")
     with tempfile.TemporaryDirectory(prefix="lyrebird-font-cache-test-") as tmp:
         tmp_path = pathlib.Path(tmp)
         (tmp_path / "Arduino.h").write_text(ARDUINO_STUB, encoding="utf-8")

@@ -47,6 +47,24 @@ bool validScientific(const char* name) {
     return true;
 }
 
+bool scientificPathName(const char* scientificName, char* output, size_t capacity) {
+    if (!scientificName || !output || capacity < 2) return false;
+    size_t length = 0;
+    bool separator = false;
+    for (const uint8_t* p = (const uint8_t*)scientificName; *p && length + 1 < capacity; p++) {
+        const uint8_t c = *p;
+        if (isalnum(c) || c == '_' || c == '.' || c == '-') {
+            output[length++] = (char)c;
+            separator = false;
+        } else if (!separator) {
+            output[length++] = '_';
+            separator = true;
+        }
+    }
+    output[length] = 0;
+    return validScientific(output);
+}
+
 bool scientificMatches(const char* displayName, const char* safeName) {
     if (!displayName || !safeName) return false;
     while (true) {
@@ -126,6 +144,7 @@ void setMetaField(CacheEntry& entry, const char* key, const char* value) {
     if (!strcmp(key, "zh")) copyText(entry.zh, sizeof(entry.zh), value);
     else if (!strcmp(key, "en")) copyText(entry.en, sizeof(entry.en), value);
     else if (!strcmp(key, "scientific")) copyText(entry.scientific, sizeof(entry.scientific), value);
+    else if (!strcmp(key, "matchScientific")) copyText(entry.matchScientific, sizeof(entry.matchScientific), value);
     else if (!strcmp(key, "authority")) copyText(entry.authority, sizeof(entry.authority), value);
     else if (!strcmp(key, "length")) copyText(entry.length, sizeof(entry.length), value);
     else if (!strcmp(key, "mass")) copyText(entry.mass, sizeof(entry.mass), value);
@@ -232,13 +251,15 @@ CacheStatus cacheLookup(const char* scientificName, const char* mapVersion, Cach
     copyText(entry.sourceCredit, sizeof(entry.sourceCredit), nullptr);
     copyText(entry.stickerCrc, sizeof(entry.stickerCrc), nullptr);
     copyText(entry.mapVersion, sizeof(entry.mapVersion), mapVersion);
-    if (!validScientific(scientificName) || !mapVersion || !*mapVersion) return CACHE_CORRUPT;
+    if (!mapVersion || !*mapVersion) return CACHE_CORRUPT;
+    char safeName[48];
+    if (!scientificPathName(scientificName, safeName, sizeof(safeName))) return CACHE_CORRUPT;
     if (!s_sdfat.card()) return CACHE_SD_ERROR;
 
     char metaPath[96];
     char stickerPath[96];
-    if (!makePath(metaPath, sizeof(metaPath), scientificName, "meta.txt") ||
-        !makePath(stickerPath, sizeof(stickerPath), scientificName, "sticker.rgb565")) {
+    if (!makePath(metaPath, sizeof(metaPath), safeName, "meta.txt") ||
+        !makePath(stickerPath, sizeof(stickerPath), safeName, "sticker.rgb565")) {
         return CACHE_CORRUPT;
     }
     if (!s_sdfat.exists(metaPath) || !s_sdfat.exists(stickerPath)) return CACHE_MISS;
@@ -255,8 +276,14 @@ CacheStatus cacheLookup(const char* scientificName, const char* mapVersion, Cach
     meta.close();
     if (!parsed || !formatOk || !mapOk || !scientificOk || !crcOk) return CACHE_CORRUPT;
     if (strcmp(entry.mapVersion, mapVersion)) return CACHE_STALE;
-    if (!scientificMatches(entry.scientific, scientificName)) return CACHE_CORRUPT;
-    if (!validatePair(scientificName, entry)) return CACHE_CORRUPT;
+    const char* matchName = entry.matchScientific[0] ? entry.matchScientific : entry.scientific;
+    if (!scientificMatches(entry.scientific, scientificName) &&
+        !scientificMatches(matchName, scientificName)) return CACHE_CORRUPT;
+    if (!entry.zh[0] || !strcmp(entry.zh, "暂无资料") ||
+        !entry.scientific[0] || !strcmp(entry.scientific, "暂无资料") ||
+        !entry.authority[0] || !strcmp(entry.authority, "暂无资料") ||
+        entry.speciesIndex < -1) return CACHE_CORRUPT;
+    if (!validatePair(safeName, entry)) return CACHE_CORRUPT;
     entry.hasSticker = true;
     return CACHE_HIT;
 }
@@ -264,22 +291,8 @@ CacheStatus cacheLookup(const char* scientificName, const char* mapVersion, Cach
 bool cacheReadSticker(const char* scientificName, uint16_t* output, size_t pixels) {
     SdGuard guard;
     if (!output || pixels != CACHE_STICKER_BYTES / sizeof(uint16_t)) return false;
-    if (!scientificName) return false;
     char safeName[48];
-    size_t length = 0;
-    bool separator = false;
-    for (const uint8_t* p = (const uint8_t*)scientificName; *p && length + 1 < sizeof(safeName); p++) {
-        const uint8_t c = *p;
-        if (isalnum(c) || c == '_' || c == '.' || c == '-') {
-            safeName[length++] = (char)c;
-            separator = false;
-        } else if (!separator) {
-            safeName[length++] = '_';
-            separator = true;
-        }
-    }
-    safeName[length] = 0;
-    if (!validScientific(safeName)) return false;
+    if (!scientificPathName(scientificName, safeName, sizeof(safeName))) return false;
     char path[96];
     if (!makePath(path, sizeof(path), safeName, "sticker.rgb565")) return false;
     FsFile file = s_sdfat.open(path, O_READ);

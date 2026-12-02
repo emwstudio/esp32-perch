@@ -10,7 +10,6 @@
 #include "chorus.h"
 #include "display.h"
 #include "galaxy.h"
-#include "mic_input.h"
 #include "radar_ui.h"
 #include "result_ui.h"
 #include "ui.h"
@@ -19,18 +18,20 @@ namespace {
 AppBirdnetState s_state = RADAR_IDLE;
 bool s_buttonDown = false;
 uint32_t s_inferStarted = 0;
+uint32_t s_recordStarted = 0;
 uint32_t s_lastFrame = 0;
 uint32_t s_radarFrame = 0;
 float s_bestConfidence = 0.0f;
 uint8_t s_window = 0;
 const char* s_errorDetail = nullptr;
+bool s_resultHasSynthesis = false;
 
-void recordWindow();
+void finishManualRecording();
 
 RadarPhase radarPhase(AppBirdnetState state) {
     switch (state) {
         case RECORDING: return RadarPhase::REC;
-        case UPLOADING: return RadarPhase::LISTEN;
+        case UPLOADING: return RadarPhase::TX;
         case INFERRING: return RadarPhase::AI;
         default: return RadarPhase::STBY;
     }
@@ -39,6 +40,13 @@ RadarPhase radarPhase(AppBirdnetState state) {
 void drawRadar() {
     RadarState state{radarPhase(s_state), s_window, 5, s_bestConfidence, s_radarFrame, s_errorDetail};
     radarUiDraw(state);
+}
+
+void serviceRadar() {
+    if (s_state == RESULT || millis() - s_lastFrame < 100) return;
+    s_lastFrame = millis();
+    s_radarFrame++;
+    drawRadar();
 }
 
 void setState(AppBirdnetState state) {
@@ -57,8 +65,9 @@ void drawResult(const LinkResult& result) {
     }
     entry.speciesIndex = result.speciesIndex;
     const char* uiStatus = nullptr;
-    if (result.confidence < 0.65f) uiStatus = "置信度不足 未播放";
-    else if (result.speciesIndex < 0) uiStatus = "暂无该鸟合成音";
+    if (result.speciesIndex < 0 || result.speciesIndex >= SPECIES_COUNT) {
+        uiStatus = "暂无该鸟合成音";
+    }
     else if (result.cacheStatus == 4 || status == CACHE_SD_ERROR) uiStatus = "TF 读写失败 已降级";
     else if (result.cacheStatus == 3) uiStatus = "资料获取失败 已降级";
     else if (status != CACHE_HIT) uiStatus = "资料降级";
@@ -67,17 +76,18 @@ void drawResult(const LinkResult& result) {
 
 void acceptResult(const LinkResult& result) {
     if (result.confidence > s_bestConfidence) s_bestConfidence = result.confidence;
-    if (result.confidence < 0.65f && s_window < 5) {
-        s_window++;
-        linkLog("app: retry next window");
-        recordWindow();
+    CacheEntry cacheEntry;
+    const CacheStatus status = cacheLookup(result.scientificName, result.mapVersion, cacheEntry);
+    if (status != CACHE_HIT) {
+        radarUiReset();
+        setState(RADAR_IDLE);
         return;
     }
-    const bool playable = result.confidence >= 0.65f &&
-                          result.speciesIndex >= 0 && result.speciesIndex < SPECIES_COUNT;
+    const bool playable = result.speciesIndex >= 0 && result.speciesIndex < SPECIES_COUNT;
+    s_resultHasSynthesis = playable;
     if (playable) {
-        chorusSetSlot(result.speciesIndex);
-        chorusSetMode(MODE_SOLO);
+        chorusSetSlot(result.speciesIndex + 1);
+        chorusSetMode(MODE_CHORUS);
         galaxySetSpecies(result.speciesIndex);
         audioRestorePlayback();
         audioSetVolume(BIRDNET_RESULT_VOLUME);
@@ -96,37 +106,31 @@ void acceptResult(const LinkResult& result) {
     drawResult(result);
 }
 
-void recordWindow() {
-    Serial.println("app: record begin");
+void beginManualRecording() {
+    s_recordStarted = millis();
     setState(RECORDING);
-    uint8_t* pcm = micWindowBuffer();
-    const size_t captured = pcm ? micRecordWindow(MIC_SAMPLE_RATE, MIC_WINDOW_MS, pcm, MIC_WINDOW_BYTES) : 0;
-    Serial.printf("app: record captured %u bytes\n", (unsigned)captured);
-    if (captured != MIC_WINDOW_BYTES) {
-        s_errorDetail = "录音失败 请重试";
+    linkLog("app: manual record begin");
+}
+
+void finishManualRecording() {
+    if (millis() - s_recordStarted < 3000) {
+        linkLog("app: manual record cancel");
+        s_errorDetail = "录音至少3秒";
         setState(SAFE_SILENCE);
-        audioEnterSafeSilence();
-        return;
-    }
-    setState(UPLOADING);
-    const bool sent = linkSendPcm(pcm, MIC_WINDOW_BYTES);
-    Serial.printf("app: PCM upload %s\n", sent ? "ok" : "failed");
-    if (!sent) {
-        s_errorDetail = "USB 上传失败";
-        setState(SAFE_SILENCE);
-        audioEnterSafeSilence();
         return;
     }
     s_inferStarted = millis();
-    setState(INFERRING);
+    setState(UPLOADING);
+    linkLog("app: manual record end");
 }
 
 void startAttempt() {
     if (s_state == UPLOADING || s_state == INFERRING) linkAbort();
+    s_resultHasSynthesis = false;
     s_window = 1;
     s_bestConfidence = 0.0f;
     s_errorDetail = nullptr;
-    recordWindow();
+    beginManualRecording();
 }
 }
 
@@ -155,11 +159,16 @@ void appBirdnetButton() {
         setState(RADAR_IDLE);
         return;
     }
+    if (s_state == RECORDING) {
+        finishManualRecording();
+        return;
+    }
     startAttempt();
 }
 
 void appBirdnetLoop() {
     chorusTick();
+    linkService();
     const bool down = digitalRead(18) == LOW;
     if (down && !s_buttonDown) {
         Serial.printf("app: GPIO18 falling edge, state=%d\n", (int)s_state);
@@ -167,6 +176,13 @@ void appBirdnetLoop() {
     }
     s_buttonDown = down;
 
+    if (s_state == RECORDING && millis() - s_recordStarted >= 30000) {
+        finishManualRecording();
+    }
+    if (s_state == UPLOADING && millis() - s_inferStarted >= 250) {
+        s_inferStarted = millis();
+        setState(INFERRING);
+    }
     if (s_state == INFERRING) {
         LinkResult result;
         if (linkTakeResult(result)) {
@@ -178,13 +194,11 @@ void appBirdnetLoop() {
         }
         linkPoll();
     }
-    if (s_state == RESULT && millis() - s_lastFrame >= 40) {
+    if (s_state == RESULT && s_resultHasSynthesis && millis() - s_lastFrame >= 40) {
         s_lastFrame = millis();
         galaxyFrame();
-    } else if (s_state != RESULT && millis() - s_lastFrame >= 100) {
-        s_lastFrame = millis();
-        s_radarFrame++;
-        drawRadar();
+    } else if (s_state != RESULT) {
+        serviceRadar();
     }
     delay(2);
 }

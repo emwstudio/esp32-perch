@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """Offline BirdNET recognition and per-species cache generation for esp32-perch."""
 import argparse
-from dataclasses import dataclass
-from datetime import date
+from dataclasses import dataclass, field
+from datetime import date, datetime
 import io
 import json
 import os
 from pathlib import Path
 import re
 import struct
+import subprocess
 import tempfile
 import time
 import urllib.request
@@ -16,6 +17,7 @@ import wave
 import zlib
 
 from PIL import Image, ImageOps
+from wifi_serial import WifiSerial
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE_ROOT = Path(os.environ.get("PERCH_CACHE_DIR", ROOT / ".superpowers" / "birdnet-cache"))
@@ -38,6 +40,7 @@ class Recognition:
     confidence: float
     species_index: int
     map_version: str
+    candidates: list[dict] = field(default_factory=list)
 
 
 def normalize_scientific(name: str) -> str:
@@ -57,16 +60,142 @@ def lookup_species_index(scientific_name: str, mapping=None) -> int:
     return -1
 
 
+SPECIES_ALIASES = {
+    "parus minor": "Parus cinereus",
+    "pachycephala fulvotincta": "Pachycephala calliope",
+    "porphyrio poliocephalus": "Porphyrio porphyrio",
+    "chrysococcyx lucidus": "Chalcites lucidus",
+    "colluricincla rufogaster": "Colluricincla megarhyncha",
+    "cercotrichas coryphoeus": "Tychaedon coryphoeus",
+    "pachycephala fuliginosa": "Pachycephala pectoralis",
+    "habia cristata": "Driophlox cristata",
+    "mirafra affinis": "Plocealauda affinis",
+    "bubulcus ibis": "Ardea ibis",
+    "lanius melanoleucus": "Urolestes melanoleucus",
+    "apus nipalensis": "Apus affinis",
+    "cercotrichas signata": "Tychaedon signata",
+    "corvus cornix": "Corvus corone",
+    "porphyrio melanotus": "Porphyrio porphyrio",
+    "cecropis striolata": "Cecropis daurica",
+    "streptopelia chinensis": "Spilopelia chinensis",
+}
+
+NON_BIRD_LABELS = {
+    "human vocal", "human non-vocal", "human humming",
+    "engine", "power tools", "siren", "dog", "cat",
+}
+
+_RESOURCE_DOCUMENTS = None
+
+
+def _local_chinese_names():
+    text = (ROOT / "include" / "bird_names_zh.h").read_text(encoding="utf-8")
+    names = [json.loads(value) for value in re.findall(r'^\s*("(?:[^"\\]|\\.)*")\s*,?\s*$', text, re.M)]
+    if len(names) != 2423:
+        raise RuntimeError(f"expected 2423 local Chinese names, found {len(names)}")
+    return names
+
+
+def _common_english_name(scientific_name: str) -> str:
+    symbol = scientific_name.replace(" ", "_")
+    text = (ROOT / "include" / "bird_data.h").read_text(encoding="utf-8")
+    match = re.search(r'^\s*\{"([^"]+)",\s*\d+,\s*syl_' + re.escape(symbol) + r',', text, re.M)
+    return match.group(1) if match else ""
+
+
+def resolve_species_resources(scientific_name: str, species_document: dict,
+                              sticker_document: dict) -> tuple[dict, dict]:
+    species_by_name = {normalize_scientific(row["scientificName"]): row
+                       for row in species_document["species"]}
+    stickers_by_name = {normalize_scientific(row["scientificName"]): row
+                        for row in sticker_document["stickers"]}
+
+    def matched(name):
+        key = normalize_scientific(name)
+        species = species_by_name.get(key)
+        sticker = stickers_by_name.get(key)
+        if species and sticker and sticker.get("file"):
+            return species, sticker
+        return None
+
+    exact = matched(scientific_name)
+    if exact:
+        return exact
+
+    common = _common_english_name(scientific_name).strip().lower()
+    english_matches = [row for row in species_document["species"]
+                       if row.get("names", {}).get("en", "").strip().lower() == common]
+    if len(english_matches) > 1:
+        raise ValueError(f"ambiguous English name for {scientific_name}: {common}")
+    if len(english_matches) == 1:
+        result = matched(english_matches[0]["scientificName"])
+        if result:
+            return result
+        raise ValueError(f"English match lacks sticker data: {english_matches[0]['scientificName']}")
+
+    alias = SPECIES_ALIASES.get(normalize_scientific(scientific_name))
+    if alias:
+        result = matched(alias)
+        if result:
+            return result
+        raise ValueError(f"alias lacks complete data: {scientific_name} -> {alias}")
+    raise ValueError(f"no complete species resources for {scientific_name}")
+
+
+def has_complete_species_resources(scientific_name: str) -> bool:
+    global _RESOURCE_DOCUMENTS
+    if _RESOURCE_DOCUMENTS is None:
+        _RESOURCE_DOCUMENTS = (
+            _json_resource(SPECIES_URL, "species.json"),
+            _json_resource(STICKERS_URL, "stickers.json"),
+        )
+    try:
+        resolve_species_resources(scientific_name, *_RESOURCE_DOCUMENTS)
+        return True
+    except (ValueError, OSError, KeyError, TypeError):
+        return False
+
+
+def has_china_distribution(scientific_name: str) -> bool:
+    if not has_complete_species_resources(scientific_name):
+        return False
+    try:
+        species_row, _ = resolve_species_resources(scientific_name, *_RESOURCE_DOCUMENTS)
+    except (ValueError, OSError, KeyError, TypeError):
+        return False
+    distribution = species_row.get("range", {})
+    return ("china" in distribution.get("text", "").lower() or
+            "中国" in distribution.get("zh-Hans", ""))
+
+
+def validate_complete_metadata(metadata: dict, rgb565: bytes) -> None:
+    for field in ("zh", "scientific", "matchScientific", "authority"):
+        value = metadata.get(field)
+        if not value or value == MISSING:
+            raise ValueError(f"incomplete bird metadata: {field}")
+    if metadata.get("speciesIndex", -1) < -1:
+        raise ValueError("incomplete bird metadata: speciesIndex")
+    if len(rgb565) != RGB565_BYTES:
+        raise ValueError(f"invalid sticker size {len(rgb565)}")
+
+
 def _download(url: str, cache_name: str) -> bytes:
     path = CACHE_ROOT / "http" / cache_name
     if path.exists():
         return path.read_bytes()
     path.parent.mkdir(parents=True, exist_ok=True)
     request = urllib.request.Request(url, headers={"User-Agent": "esp32-perch/1"})
-    with urllib.request.urlopen(request, timeout=90) as response:
-        data = response.read()
-    path.write_bytes(data)
-    return data
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(request, timeout=90) as response:
+                data = response.read()
+            path.write_bytes(data)
+            return data
+        except (urllib.error.URLError, TimeoutError):
+            if attempt == 2:
+                raise
+            time.sleep(0.25 * (attempt + 1))
+    raise RuntimeError("unreachable download retry state")
 
 
 def _json_resource(url: str, cache_name: str):
@@ -181,12 +310,15 @@ def metadata_for(recognition: Recognition, species_row: dict,
     elif "https://creativecommons.org/licenses/by/4.0/" in album_html:
         sticker_credit += ", CC BY 4.0"
     data_credit = "eBird（经GBIF），CC BY 4.0；AVONET；Bird Album" if record_terms else MISSING
+    local_names = _local_chinese_names()
+    local_zh = local_names[recognition.species_index] if 0 <= recognition.species_index < len(local_names) else ""
     return {
         "formatVersion": 1,
         "mapVersion": recognition.map_version,
-        "zh": names.get("zh-Hans", recognition.english_name),
+        "zh": local_zh or names.get("zh-Hans", recognition.english_name),
         "en": names.get("en", recognition.english_name),
-        "scientific": recognition.scientific_name,
+        "scientific": species_row.get("scientificName", recognition.scientific_name),
+        "matchScientific": recognition.scientific_name,
         "authority": species_row.get("authority", MISSING),
         "length": length,
         "mass": mass,
@@ -200,7 +332,8 @@ def metadata_for(recognition: Recognition, species_row: dict,
         "capturedAt": date.today().isoformat(),
         "stickerCredit": sticker_credit,
         "dataCredit": data_credit,
-        "sourceCredit": sticker_row.get("page", MISSING),
+        "sourceCredit": ("Lyrebird / SHA5B, CC BY-NC-SA 4.0; "
+                         "https://github.com/sha5b/Lyrebird; " + sticker_row.get("page", MISSING)),
     }
 
 
@@ -235,18 +368,63 @@ def read_wav_mono(path: Path) -> bytes:
     raise ValueError("WAV must be mono or stereo")
 
 
+def capture_external_pcm():
+    if os.environ.get("PERCH_AUDIO_INPUT", "device").lower() != "dji":
+        return None
+    device = os.environ.get("PERCH_AVFOUNDATION_DEVICE", ":0")
+    with tempfile.NamedTemporaryFile(suffix=".wav") as handle:
+        subprocess.run([
+            "ffmpeg", "-y", "-v", "error", "-f", "avfoundation", "-i", device,
+            "-t", "4", "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", handle.name,
+        ], check=True, capture_output=True, timeout=20)
+        pcm = read_wav_mono(Path(handle.name))
+    if len(pcm) < PCM_BYTES:
+        raise RuntimeError("DJI recording shorter than 3 seconds")
+    return pcm[:PCM_BYTES]
+
+
 def recognition_from_predictions(predictions) -> Recognition:
     rows = predictions.to_structured_array()
     if not len(rows):
         raise RuntimeError("BirdNET returned no predictions")
-    row = rows[0]
-    species_name = str(row["species_name"])
-    scientific, separator, english = species_name.partition("_")
-    if not separator:
-        english = scientific
     mapping = load_map()
-    return Recognition(scientific, english, float(row["confidence"]),
-                       lookup_species_index(scientific, mapping), mapping["mapVersion"])
+    candidates = []
+    for row in rows:
+        species_name = str(row["species_name"])
+        scientific, separator, english = species_name.partition("_")
+        if not separator:
+            english = scientific
+        candidates.append({
+            "scientific_name": scientific,
+            "english_name": english,
+            "confidence": float(row["confidence"]),
+            "species_index": lookup_species_index(scientific, mapping),
+        })
+    eligible = []
+    for candidate in candidates:
+        if normalize_scientific(candidate["scientific_name"]) in NON_BIRD_LABELS:
+            continue
+        if (candidate["species_index"] >= 0 or
+                has_complete_species_resources(candidate["scientific_name"])):
+            eligible.append(candidate)
+    if eligible:
+        highest = max(candidate["confidence"] for candidate in eligible)
+        close = [candidate for candidate in eligible if highest - candidate["confidence"] <= 0.02]
+        chinese = [candidate for candidate in close if has_china_distribution(candidate["scientific_name"])]
+        selected = max(chinese or close, key=lambda candidate: candidate["confidence"])
+    else:
+        selected = candidates[0]
+    return Recognition(selected["scientific_name"], selected["english_name"],
+                       selected["confidence"], selected["species_index"],
+                       mapping["mapVersion"], candidates)
+
+
+def _write_pcm_wav(path: Path, pcm: bytes):
+    with wave.open(str(path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(48000)
+        wav.writeframes(pcm)
 
 
 def recognize_pcm(pcm: bytes) -> Recognition:
@@ -258,17 +436,51 @@ def recognize_pcm(pcm: bytes) -> Recognition:
         MODEL = birdnet.load("acoustic", "2.4", "tf", library="litert")
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
         path = Path(handle.name)
-        with wave.open(handle, "wb") as wav:
-            wav.setnchannels(1)
-            wav.setsampwidth(2)
-            wav.setframerate(48000)
-            wav.writeframes(pcm)
+        _write_pcm_wav(path, pcm)
     try:
-        predictions = MODEL.predict(str(path), top_k=1, n_workers=1,
+        predictions = MODEL.predict(str(path), top_k=5, n_workers=1,
                                     default_confidence_threshold=0.0)
         return recognition_from_predictions(predictions)
     finally:
         path.unlink(missing_ok=True)
+
+
+def recognize_long_pcm(pcm: bytes) -> Recognition:
+    if len(pcm) < PCM_BYTES:
+        raise RuntimeError("DJI recording shorter than 3 seconds")
+    best = None
+    step = PCM_BYTES // 2
+    for offset in range(0, len(pcm) - PCM_BYTES + 1, step):
+        result = recognize_pcm(pcm[offset:offset + PCM_BYTES])
+        if best is None or result.confidence > best.confidence:
+            best = result
+    return best
+
+
+def save_recording_diagnostics(pcm: bytes, recognition, directory=None):
+    root = Path(directory) if directory is not None else Path(os.environ.get(
+        "PERCH_DIAGNOSTICS_DIR", ROOT / ".superpowers" / "birdnet-diagnostics"))
+    root.mkdir(parents=True, exist_ok=True)
+    stem = datetime.now().strftime("%Y%m%dT%H%M%S.%f")
+    wav_path = root / f"{stem}.wav"
+    json_path = root / f"{stem}.json"
+    _write_pcm_wav(wav_path, pcm)
+    selected = None
+    if recognition is not None:
+        selected = {
+            "scientific_name": recognition.scientific_name,
+            "english_name": recognition.english_name,
+            "confidence": recognition.confidence,
+            "species_index": recognition.species_index,
+            "map_version": recognition.map_version,
+        }
+    payload = {
+        "recording": wav_path.name,
+        "selected": selected,
+        "candidates": recognition.candidates if recognition is not None else [],
+    }
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    return wav_path, json_path
 
 
 def _safe_name(scientific_name: str) -> str:
@@ -280,10 +492,7 @@ def make_cache(scientific_name: str, output_root=None) -> dict:
     species_index = lookup_species_index(scientific_name, mapping)
     index = _json_resource(STICKERS_URL, "stickers.json")
     species_document = _json_resource(SPECIES_URL, "species.json")
-    sticker_row = next((row for row in index["stickers"]
-                        if normalize_scientific(row["scientificName"]) == normalize_scientific(scientific_name)), {})
-    species_row = next((row for row in species_document["species"]
-                        if normalize_scientific(row["scientificName"]) == normalize_scientific(scientific_name)), {})
+    species_row, sticker_row = resolve_species_resources(scientific_name, species_document, index)
     page = sticker_row.get("page", "")
     album_url = page.replace("birdalbum.com/birds/", "birdalbum.com/zh/birds/") if page else ""
     album_html = _download(album_url, f"{_safe_name(scientific_name)}.html").decode("utf-8") if album_url else ""
@@ -293,6 +502,7 @@ def make_cache(scientific_name: str, output_root=None) -> dict:
     pixels = _download(f"{DATA_ROOT}/{sticker_row['file']}", _safe_name(sticker_row["file"])) if sticker_row.get("file") else b""
     rgb565 = rgb565_from_webp(pixels) if pixels else b""
     metadata["stickerCrc"] = f"{zlib.crc32(rgb565) & 0xFFFFFFFF:08x}"
+    validate_complete_metadata(metadata, rgb565)
 
     directory = Path(output_root) if output_root else CACHE_ROOT / "birds"
     directory = directory / _safe_name(scientific_name)
@@ -331,7 +541,11 @@ class SerialBirdnetHost:
         self.RESULT = RESULT
         self.pack_ack = pack_ack
         self.pack_frame = pack_frame
-        self.serial = serial.Serial(port_name, 115200, timeout=0.02, exclusive=True)
+        if os.environ.get("PERCH_TRANSPORT", "serial").lower() == "wifi":
+            self.serial = WifiSerial(os.environ.get("PERCH_WIFI_HOST", "perch.local"),
+                                     int(os.environ.get("PERCH_WIFI_PORT", "8765")))
+        else:
+            self.serial = serial.Serial(port_name, 115200, timeout=0.02, exclusive=True)
         self.serial.dtr = False
         self.serial.rts = True
         time.sleep(0.15)
@@ -345,6 +559,8 @@ class SerialBirdnetHost:
         self.rec_size = 0
         self.rec_expected_sequence = 1
         self.pcm = bytearray()
+        self.manual_process = None
+        self.manual_path = None
 
     def next_transaction(self):
         self.transaction = (self.transaction + 1) & 0xFFFFFFFF
@@ -498,11 +714,87 @@ class SerialBirdnetHost:
             raise ValueError("result too large")
         self.serial.write(self.pack_frame(self.RESULT, transaction, 0, payload))
 
+    def start_manual_capture(self):
+        if os.environ.get("PERCH_AUDIO_INPUT", "device").lower() != "dji":
+            print("manual capture requires PERCH_AUDIO_INPUT=dji", flush=True)
+            self.send_result(Recognition("Capture error", "Capture error", 0.0, -1, ""), 1)
+            return
+        self.cancel_manual_capture()
+        with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as handle:
+            self.manual_path = Path(handle.name)
+        device = os.environ.get("PERCH_AVFOUNDATION_DEVICE", ":0")
+        self.manual_process = subprocess.Popen([
+            "ffmpeg", "-y", "-v", "error", "-f", "avfoundation", "-i", device,
+            "-ac", "1", "-ar", "48000", "-c:a", "pcm_s16le", str(self.manual_path),
+        ], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        print("dji: manual recording started", flush=True)
+
+    def cancel_manual_capture(self):
+        process = getattr(self, "manual_process", None)
+        path = getattr(self, "manual_path", None)
+        self.manual_process = None
+        self.manual_path = None
+        if process is not None:
+            try:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=5)
+            except (OSError, subprocess.SubprocessError):
+                pass
+        if path is not None:
+            Path(path).unlink(missing_ok=True)
+
+    def stop_manual_capture(self):
+        process = self.manual_process
+        path = self.manual_path
+        if process is None or path is None:
+            return
+        self.manual_process = None
+        self.manual_path = None
+        try:
+            try:
+                process.communicate(b"q", timeout=15)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=5)
+            pcm = read_wav_mono(path)
+            recognition = recognize_long_pcm(pcm)
+            self.deliver_recording(pcm, recognition)
+        except Exception as error:
+            print(f"manual recording error: {error}", flush=True)
+            try:
+                self.send_result(Recognition("Capture error", "Capture error", 0.0, -1, ""), 1)
+            except Exception as send_error:
+                print(f"manual recording result error: {send_error}", flush=True)
+        finally:
+            path.unlink(missing_ok=True)
+
+    def handle_device_log(self, frame):
+        message = frame.payload.decode("utf-8", errors="replace")
+        print(message, flush=True)
+        if message == "app: manual record begin":
+            self.start_manual_capture()
+        elif message == "app: manual record end":
+            self.stop_manual_capture()
+        elif message == "app: manual record cancel":
+            self.cancel_manual_capture()
+
     def process_recording(self, pcm):
-        recognition = recognize_pcm(pcm)
-        print(json.dumps(recognition.__dict__, ensure_ascii=False), flush=True)
+        pcm = capture_external_pcm() or pcm
+        try:
+            recognition = recognize_pcm(pcm)
+        except Exception:
+            save_recording_diagnostics(pcm, None)
+            raise
+        self.deliver_recording(pcm, recognition)
+
+    def deliver_recording(self, pcm, recognition):
+        save_recording_diagnostics(pcm, recognition)
+        summary = dict(recognition.__dict__)
+        summary.pop("candidates", None)
+        print(json.dumps(summary, ensure_ascii=False), flush=True)
         cache_status = 1
-        if recognition.confidence >= 0.65:
+        if recognition.confidence >= 0.60:
             if not self.query_cache(recognition):
                 try:
                     cached = make_cache(recognition.scientific_name)
@@ -535,8 +827,9 @@ class SerialBirdnetHost:
                 elif frame.type == self.ABORT:
                     raise DeviceAborted("device aborted")
                 elif frame.type == self.LOG:
-                    print(frame.payload.decode("utf-8", errors="replace"), flush=True)
+                    self.handle_device_log(frame)
             except DeviceAborted:
+                self.cancel_manual_capture()
                 self.rec_transaction = None
                 self.rec_size = 0
                 self.rec_expected_sequence = 1
@@ -558,7 +851,7 @@ def main():
         parser.error("--self-test is required unless --listen is used")
     result = recognize_pcm(read_wav_mono(Path(args.self_test)))
     print(json.dumps(result.__dict__, ensure_ascii=False, indent=2))
-    if args.cache and result.confidence >= 0.65:
+    if args.cache and result.confidence >= 0.60:
         print(json.dumps(make_cache(result.scientific_name), ensure_ascii=False,
                          default=str, indent=2))
 

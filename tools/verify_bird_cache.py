@@ -39,7 +39,7 @@ def body(source, signature):
 
 header = read("include/bird_cache.h")
 source = read("src/bird_cache.cpp")
-for field in ("zh", "en", "scientific", "authority", "length", "mass", "months", "places",
+for field in ("zh", "en", "scientific", "matchScientific", "authority", "length", "mass", "months", "places",
               "speciesIndex", "stickerCrc", "mapVersion"):
     require(field in header, f"CacheEntry lacks {field}")
 for status in ("CACHE_HIT", "CACHE_MISS", "CACHE_STALE", "CACHE_CORRUPT", "CACHE_SD_ERROR"):
@@ -61,6 +61,21 @@ require("CACHE_STALE" in body(source, "CacheStatus cacheLookup"),
         "lookup must reject stale mapVersion")
 require("scientificMatches(entry.scientific, scientificName)" in body(source, "CacheStatus cacheLookup"),
         "cache lookup must treat safe underscores and display spaces as the same scientific name")
+lookup = body(source, "CacheStatus cacheLookup")
+require("scientificPathName(scientificName, safeName, sizeof(safeName))" in lookup,
+        "display scientific names must be converted to safe TF path names before validation")
+require("makePath(metaPath, sizeof(metaPath), safeName" in lookup
+        and "makePath(stickerPath, sizeof(stickerPath), safeName" in lookup,
+        "cache files must be looked up by their normalized TF paths")
+require("validatePair(safeName, entry)" in lookup,
+        "pair validation must use the normalized TF path")
+require("matchScientific" in lookup,
+        "cache lookup must validate the original BirdNET cache key separately from the display name")
+for field in ("entry.zh", "entry.scientific", "entry.authority"):
+    require(field in lookup, f"cache lookup must reject incomplete display data: {field}")
+require("entry.speciesIndex < -1" in lookup,
+        "cache lookup must allow complete no-synthesis entries at -1 and reject invalid lower indices")
+require("暂无资料" in lookup, "cache lookup must reject placeholder text instead of displaying it")
 require("rename" in body(source, "bool cacheWriterFinish"),
         "finish must commit with rename")
 require("meta.part" in source and "sticker.part" in source,

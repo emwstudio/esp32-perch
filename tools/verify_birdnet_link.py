@@ -39,8 +39,9 @@ def body(source, signature):
 
 header = read("include/birdnet_link.h")
 source = read("src/birdnet_link.cpp")
-for name in ("linkSendPcm", "linkPoll", "linkAbort", "linkTakeResult", "linkLog"):
+for name in ("linkSendPcm", "linkService", "linkPoll", "linkAbort", "linkTakeResult", "linkLog"):
     require(name in header, f"header lacks {name}")
+require("void (*onProgress)()" in header, "PCM upload must accept a radar progress callback")
 for token in ("LINK_MAX_PAYLOAD = 2048", "LINK_MAX_PATH = 128", "LINK_MAX_TEXT = 2048"):
     require(token in header, f"missing bound: {token}")
 for name in ("waitAck", "sendAck", "sendNack", "readExact", "resetTransaction", "crc32Update"):
@@ -50,6 +51,21 @@ for token in ("REC_START", "REC_DATA", "REC_END", "FILE_BEGIN", "FILE_DATA", "FI
     require(token in source, f"link lacks protocol element {token}")
 require("malloc" not in source and "new " not in source,
         "link must use bounded static buffers, not dynamic allocation")
+require("WiFi.mode(WIFI_STA)" in source and
+        "WiFi.begin(PERCH_WIFI_SSID, PERCH_WIFI_PASSWORD)" in source,
+        "firmware must join the existing router LAN instead of creating an access point")
+require("WiFi.begin();" in source,
+        "empty build-time credentials must fall back to the router config already stored on the device")
+require("#include <ESPmDNS.h>" in source and "MDNS.begin(\"perch\")" in source,
+        "firmware must advertise perch.local on the router LAN")
+require("link: WiFi status=" in source and "link: ip=" in source and "link: mdns=" in source,
+        "firmware must report WiFi, IP and mDNS states without exposing router credentials")
+require("WiFi.softAP" not in source and "perch1234" not in source,
+        "firmware must not create the PERCH access point or embed its password")
+require("s_server.begin()" in source and "8765" in source,
+        "firmware must listen for the Mac TCP connection on port 8765")
+require("linkAvailable" in source and "linkRead" in source and "linkWrite" in source,
+        "all link I/O must use the WiFiClient transport wrapper")
 require("cacheLookup" in source, "file transfer must query paired cache before sending")
 require("cacheWriterAbort" in source, "abort must discard partial cache file")
 main = read("src/main.cpp")
@@ -61,6 +77,9 @@ require("resetTransaction" in body(source, "void linkAbort"), "ABORT must reset 
 require("offset" in body(source, "void sendNack"), "NACK must include confirmed byte offset")
 
 send = body(source, "bool linkSendPcm(")
+wait_ack = body(source, "bool waitAck(")
+require("onProgress();" in wait_ack, "ACK waits must service the radar instead of freezing it")
+require("onProgress" in send, "PCM must forward the radar callback into every ACK wait")
 require("waitAck" in send, "PCM must stop and wait for each ACK")
 require("sequence" in send and "offset" in send, "PCM ACK must validate sequence and offset")
 require("REC_END" in send and "crc" in send, "PCM needs independent REC_END with full CRC")

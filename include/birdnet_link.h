@@ -17,7 +17,8 @@ struct LinkResult {
 };
 
 void linkInit();
-bool linkSendPcm(const uint8_t* data, size_t length);
+void linkService();
+bool linkSendPcm(const uint8_t* data, size_t length, void (*onProgress)() = nullptr);
 void linkPoll();
 void linkAbort();
 void linkLog(const char* message);

@@ -4,8 +4,8 @@
 
 enum class RadarPhase : uint8_t {
     STBY,
-    LISTEN,
     REC,
+    TX,
     AI,
 };
 

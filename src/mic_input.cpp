@@ -10,7 +10,7 @@
 #include "board_config.h"
 
 #define ES7210_ADDR 0x40
-#define GAIN_30DB 10
+#define GAIN_33DB 10
 #define WARMUP_MS 100
 
 static I2SClass s_rx(I2S_NUM_1);
@@ -48,10 +48,10 @@ static bool es7210Start() {
     ok &= regWrite(0x40, 0xc3);
     ok &= regWrite(0x41, 0x70);
     ok &= regWrite(0x42, 0x70);
-    ok &= regWrite(0x43, GAIN_30DB | 0x10);
-    ok &= regWrite(0x44, GAIN_30DB | 0x10);
-    ok &= regWrite(0x45, GAIN_30DB | 0x10);
-    ok &= regWrite(0x46, GAIN_30DB | 0x10);
+    ok &= regWrite(0x43, GAIN_33DB | 0x10);
+    ok &= regWrite(0x44, GAIN_33DB | 0x10);
+    ok &= regWrite(0x45, GAIN_33DB | 0x10);
+    ok &= regWrite(0x46, GAIN_33DB | 0x10);
     ok &= regWrite(0x47, 0x08);
     ok &= regWrite(0x48, 0x08);
     ok &= regWrite(0x49, 0x08);
@@ -95,7 +95,8 @@ uint8_t* micWindowBuffer() {
     return s_window;
 }
 
-size_t micRecordWindow(uint32_t sampleRate, uint32_t ms, uint8_t* out, size_t capacity) {
+size_t micRecordWindow(uint32_t sampleRate, uint32_t ms, uint8_t* out, size_t capacity,
+                       void (*onProgress)()) {
     if (sampleRate != MIC_SAMPLE_RATE || out == nullptr || ms == 0) return 0;
     const size_t expected = (size_t)(((uint64_t)sampleRate * ms * sizeof(int16_t)) / 1000);
     if (expected == 0 || expected > MIC_WINDOW_BYTES || capacity < expected) return 0;
@@ -123,6 +124,7 @@ size_t micRecordWindow(uint32_t sampleRate, uint32_t ms, uint8_t* out, size_t ca
         size_t capturedFrames = 0;
         size_t discardedFrames = 0;
         while (capturedFrames < totalFrames) {
+            if (onProgress) onProgress();
             if ((int32_t)(millis() - deadline) >= 0) {
                 Serial.println("mic: capture timeout");
                 goto finish;

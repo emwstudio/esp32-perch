@@ -9,3 +9,4 @@ __pycache__
 galaxy-preview-*.png
 
 .worktrees/
+.superpowers/
