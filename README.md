@@ -7,14 +7,21 @@ PERCH 是一个基于 ESP32-S3 的系列项目，使用 2.16 英寸 AMOLED 屏�
 
 > 演示中的合成声音不是预置录音。v1.0 的触摸合成器与 v1.1 的听声识鸟均可在同一款开发板上复现。
 
-[版本与素材](#系列版本与素材) · [v1.1 复现](#v11-复现) · [v1.0 复现](#v10-复现) · [构建与验证](#构建与验证) · [许可证与致谢](#许可证与致谢)
+[视频讲解](#视频讲解) · [版本与素材](#系列版本与素材) · [v1.1 复现](#v11-复现) · [v1.0 复现](#v10-复现) · [构建与验证](#构建与验证) · [许可证与致谢](#许可证与致谢)
+
+## 视频讲解
+
+每一期对应的视频讲解统一发布在以下账号，可在这里查看 v1.0、v1.1 及后续版本：
+
+- [![X 视频讲解](https://img.shields.io/badge/X-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-000000?logo=x&logoColor=white)](https://x.com/emwstudio) **X**：<https://x.com/emwstudio>
+- [![B 站视频讲解](https://img.shields.io/badge/B%E7%AB%99-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-00A1D6?logo=bilibili&logoColor=white)](https://space.bilibili.com/492428186) **B 站**：<https://space.bilibili.com/492428186>
 
 ## 系列版本与素材
 
 | 版本 | 主要功能 | 视频与图片素材 |
 | --- | --- | --- |
-| **v1.0（固件标签 v1.0.0）** | 2423 种鸟叫、中文界面、群鸟合唱、单鸟应答、独奏、触摸操作 | [GIF 预览](docs/demo.gif) · [Demo 视频](docs/demo.mp4) · [![X 讲解视频](https://img.shields.io/badge/X-%E8%AE%B2%E8%A7%A3-000000?logo=x&logoColor=white)](https://x.com/emwstudio/status/2126305624686567730?a=bM70ojfpan2mDwvsY24&s=20) · [![B 站讲解视频](https://img.shields.io/badge/B%E7%AB%99-%E8%AE%B2%E8%A7%A3-00A1D6?logo=bilibili&logoColor=white)](https://www.bilibili.com/video/BV1zP1xzvEqb/?share_source=copy_web&vd_source=418252ddd8181872ba3f7b04bec32dee) |
-| **v1.1（`main` 分支）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · Demo 视频待发布 · 讲解视频待发布 |
+| **v1.0（固件标签 v1.0.0）** | 2423 种鸟叫、中文界面、群鸟合唱、单鸟应答、独奏、触摸操作 | [GIF 预览](docs/demo.gif) · [Demo 视频](docs/demo.mp4) |
+| **v1.1（`main` 分支）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · Demo 视频待发布 |
 
 ### v1.1 实机效果图
 
