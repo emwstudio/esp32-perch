@@ -1,5 +1,5 @@
 {
-  "version": "9e213a6-dirty",
+  "version": "v1.1.0",
   "boards": [
     {
       "id": "waveshare-amoled-2-16",

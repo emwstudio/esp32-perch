@@ -1,6 +1,6 @@
 {
   "name": "Lyrebird — 微雪 ESP32-S3-Touch-AMOLED-2.16",
-  "version": "9e213a6-dirty",
+  "version": "v1.1.0",
   "new_install_prompt_erase": false,
   "builds": [
     {

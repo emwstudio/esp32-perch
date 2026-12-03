@@ -24,7 +24,7 @@ PERCH 是一个基于 ESP32-S3 的系列项目，使用 2.16 英寸 AMOLED 屏�
 | 版本 | 主要功能 | 视频与图片素材 |
 | --- | --- | --- |
 | **v1.0（固件标签 v1.0.0）** | 2423 种鸟叫、中文界面、群鸟合唱、单鸟应答、独奏、触摸操作 | [GIF 预览](docs/demo.gif) · [4K Demo 视频](docs/demo.mp4) |
-| **v1.1（`main` 分支）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · [GIF 预览](docs/demo-v1.1.gif) · [4K Demo 视频](docs/demo-v1.1.mp4) |
+| **v1.1（固件标签 `v1.1.0`）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · [GIF 预览](docs/demo-v1.1.gif) · [4K Demo 视频](docs/demo-v1.1.mp4) |
 
 ### v1.1 实机效果图
 
@@ -77,7 +77,7 @@ PERCH 是一个基于 ESP32-S3 的系列项目，使用 2.16 英寸 AMOLED 屏�
 ```bash
 git clone https://github.com/emwstudio/esp32-perch.git
 cd esp32-perch
-git switch main
+git switch --detach v1.1.0
 ```
 
 v1.1 需要根据自己的 Wi-Fi 和输入设备从源码构建，**不要直接烧录仓库中供 v1.0 使用的旧合并镜像**，也不要提交包含个人路由器凭据的固件。
