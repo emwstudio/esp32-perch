@@ -4,6 +4,15 @@ import unittest
 
 from birdnet_protocol import (
     ACK,
+    CALL_QUERY,
+    DETAIL_PROGRESS,
+    DETAIL_QUERY,
+    LIVE_AUDIO_BEGIN,
+    LIVE_AUDIO_DATA,
+    LIVE_AUDIO_END,
+    LIVE_DETAIL,
+    MEDIA_QUERY,
+    WORLD_QUERY,
     FILE_DATA,
     FILE_END,
     NACK,
@@ -75,6 +84,25 @@ class ProtocolTests(unittest.TestCase):
             "<BHIB", FrameReader().feed(nack)[0].payload
         )
         self.assertEqual((offset, error), (1024, 7))
+
+    def test_ack_required_flag_round_trip(self):
+        frame = FrameReader().feed(pack_frame(FILE_DATA, 7, 3, b"payload", flags=1))[0]
+        self.assertEqual(frame.flags, 1)
+        self.assertEqual(frame.sequence, 3)
+
+    def test_detail_messages_are_host_to_device(self):
+        from birdnet_protocol import validate_direction
+        for message in (DETAIL_QUERY, DETAIL_PROGRESS, CALL_QUERY, WORLD_QUERY, MEDIA_QUERY,
+                        LIVE_DETAIL, LIVE_AUDIO_BEGIN, LIVE_AUDIO_DATA, LIVE_AUDIO_END):
+            frame = FrameReader().feed(pack_frame(message, 9, 0, b"x"))[0]
+            validate_direction(frame, from_host=True)
+            with self.assertRaises(ValueError):
+                validate_direction(frame, from_host=False)
+
+    def test_media_query_payload(self):
+        frame = FrameReader().feed(pack_frame(MEDIA_QUERY, 9, 0, bytes([14]) + struct.pack("<I", 0x12345678)))[0]
+        self.assertEqual(frame.payload[0], 14)
+        self.assertEqual(struct.unpack("<I", frame.payload[1:])[0], 0x12345678)
 
     def test_payload_limit(self):
         with self.assertRaises(ValueError):

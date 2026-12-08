@@ -32,4 +32,8 @@ enum class TextFitResult : uint8_t {
 TextFitResult resultUiText(int16_t x, int16_t y, int16_t width, int16_t height,
                            const char* text, uint8_t maxSize, uint8_t minSize,
                            uint16_t color, uint16_t background = 0x0000);
+TextFitResult resultUiTextBuffer(uint16_t* pixels, int bufferWidth, int bufferHeight,
+                                 int16_t x, int16_t y, int16_t width, int16_t height,
+                                 const char* text, uint8_t maxSize, uint8_t minSize,
+                                 uint16_t color, uint16_t background = 0x0000);
 void resultUiDraw(const CacheEntry& entry, float confidence, const char* status = nullptr);

@@ -99,6 +99,8 @@ public:
             }
         }
     }
+    void drawLine(int16_t, int16_t, int16_t, int16_t, uint16_t) {}
+    void fillCircle(int16_t, int16_t, int16_t, uint16_t) {}
     void draw16bitRGBBitmap(int16_t x, int16_t y, uint16_t* pixels, int16_t w, int16_t h) {
         bitmapCalls++;
         bitmapX = x;
@@ -143,6 +145,9 @@ constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
 TEST_SOURCE = r'''
 #include "src/chinese_text.cpp"
 #include "src/result_ui.cpp"
+namespace detail_test {
+#include "src/bird_detail_ui.cpp"
+}
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -169,6 +174,7 @@ void galaxyInit(int, int, int, int) {}
 void galaxyReset() {}
 
 int main() {
+    s_pixels = (uint16_t*)heap_caps_malloc(480 * 64 * sizeof(uint16_t), 0);
     FT_Library library;
     FT_Face face;
     if (FT_Init_FreeType(&library) || FT_New_Face(library, "assets/fonts/NotoSansSC.ttf", 0, &face)) {
@@ -178,6 +184,27 @@ int main() {
     s_library = library;
     s_face = face;
     s_ready = true;
+
+    if (chineseTextWarmupStep() || s_glyphCacheCount != 1) {
+        std::cerr << "FAIL: first warmup step must rasterize exactly one glyph without completing the cache\n";
+        return 1;
+    }
+    chineseTextWarmupAbort();
+    if (s_cacheWarming || s_fontWeight != 400) {
+        std::cerr << "FAIL: aborting warmup must restore the caller font weight\n";
+        return 1;
+    }
+    int warmupSteps = 1;
+    while (!chineseTextWarmupStep()) {
+        if (++warmupSteps > 128) {
+            std::cerr << "FAIL: incremental glyph warmup did not finish within the cache bound\n";
+            return 1;
+        }
+    }
+    if (!s_cacheBuilt || s_fontWeight != 400) {
+        std::cerr << "FAIL: warmup completion must restore the caller font weight\n";
+        return 1;
+    }
 
     chineseTextDrawBuffer(s_pixels, 480, 64, 12, 8, 2, 0xFFFF, 0x18E3, "标题");
     chineseTextDraw(20, 394, 2, 0xFFFF, 0x0000, "模式");
@@ -384,6 +411,111 @@ int main() {
         return 1;
     }
     if (const char* preview = getenv("PERCH_LOW_PREVIEW")) s_display.dump(preview);
+
+    uint16_t worldPixel = 0;
+    uint8_t route[36] = {};
+    memcpy(route, "PRTE", 4);
+    route[4] = 1;
+    route[8] = 3;
+    for (int point = 0; point < 3; point++) {
+        route[12 + point * 8 + 4] = 4;
+        route[12 + point * 8 + 5] = point == 0 ? detail_test::ROUTE_ORIGIN :
+                                    point == 1 ? detail_test::ROUTE_TOWER : detail_test::ROUTE_DESTINATION;
+    }
+    detail_test::DetailProfile routeProfile{};
+    strcpy(routeProfile.movement, "migrant");
+    chineseTextSetWeight(700);
+    detail_test::ensureFrameBuffer();
+    if (!detail_test::birdDetailDrawMapStep(2, &worldPixel, route, sizeof(route), routeProfile)) {
+        std::cerr << "FAIL: original footer must render before testing its cached equivalent\n";
+        return 1;
+    }
+    std::vector<uint16_t> expectedDetailFooter(detail_test::s_framePixels + 440 * 480,
+                                               detail_test::s_framePixels + 462 * 480);
+    chineseTextSetWeight(400);
+    if (!detail_test::birdDetailWarmupStep() || !detail_test::s_footerPixels || s_fontWeight != 400) {
+        std::cerr << "FAIL: idle footer warmup must prepare PSRAM pixels and restore regular weight\n";
+        return 1;
+    }
+    int firstFooterRow = 40;
+    int lastFooterRow = -1;
+    for (int y = 0; y < 40; y++) {
+        for (int x = 0; x < 480; x++) {
+            if (detail_test::s_footerPixels[y * 480 + x] == detail_test::C_BG) continue;
+            firstFooterRow = std::min(firstFooterRow, y);
+            lastFooterRow = std::max(lastFooterRow, y);
+            break;
+        }
+    }
+    if (lastFooterRow < firstFooterRow || std::abs(firstFooterRow + lastFooterRow - 39) > 1) {
+        std::cerr << "FAIL: visible footer text is not vertically centered in its 40px region\n";
+        return 1;
+    }
+    uint16_t* preparedFooter = detail_test::s_footerPixels;
+    chineseTextSetWeight(700);
+    if (!detail_test::birdDetailDrawMapStep(2, &worldPixel, route, sizeof(route), routeProfile) ||
+        !std::equal(expectedDetailFooter.begin(), expectedDetailFooter.end(),
+                    detail_test::s_framePixels + 440 * 480)) {
+        std::cerr << "FAIL: cached footer must be pixel-identical at x=0, y=440\n";
+        return 1;
+    }
+    if (!detail_test::birdDetailWarmupStep() || detail_test::s_footerPixels != preparedFooter) {
+        std::cerr << "FAIL: footer warmup must reuse the prepared bitmap\n";
+        return 1;
+    }
+    std::cout << "detail footer cache matches the original 480x22 pixels; full cache is 480x40\n";
+    s_display.fillScreen(detail_test::C_BG);
+    for (int y = detail_test::MAP_Y + detail_test::MAP_HEIGHT; y < 480; y++) {
+        for (int x = 0; x < detail_test::MAP_WIDTH; x++) {
+            s_display.screen[y * detail_test::MAP_WIDTH + x] = detail_test::C_MUTED;
+        }
+    }
+    if (!detail_test::birdDetailDrawMapStep(3, &worldPixel, route, sizeof(route), routeProfile)) {
+        std::cerr << "FAIL: map presentation step must accept the validated route\n";
+        return 1;
+    }
+    for (int y = 467; y < 480; y++) {
+        for (int x = 0; x < detail_test::MAP_WIDTH; x++) {
+            if (s_display.screen[y * detail_test::MAP_WIDTH + x] != detail_test::C_BG) {
+                std::cerr << "FAIL: previous-page pixels remain below the centered footer text\n";
+                return 1;
+            }
+        }
+    }
+    if (const char* preview = getenv("PERCH_DETAIL_FOOTER_PREVIEW")) {
+        s_display.fillScreen(detail_test::C_BG);
+        s_display.draw16bitRGBBitmap(0, 440, detail_test::s_footerPixels, 480, 40);
+        s_display.dump(preview);
+    }
+
+    const char* detailLabel = "西伯利亚繁殖地";
+    chineseTextSetWeight(600);
+    const int expectedLabelWidth = chineseTextWidth(detailLabel, 2);
+    std::vector<uint16_t> expectedLabel(480 * 64, 0);
+    chineseTextDrawBuffer(expectedLabel.data(), 480, 64, 0, 0, 2,
+                          C_TEXT, detail_test::C_HEAD, detailLabel);
+    chineseTextSetWeight(700);
+    const uint16_t boldGlyphsBefore = s_boldGlyphCacheCount;
+    const int cachedLabelWidth = chineseTextWidth(detailLabel, 2);
+    const uint16_t boldGlyphsMeasured = s_boldGlyphCacheCount;
+    std::vector<uint16_t> cachedLabel(480 * 64, 0);
+    chineseTextDrawBuffer(cachedLabel.data(), 480, 64, 0, 0, 2,
+                          C_TEXT, detail_test::C_HEAD, detailLabel);
+    if (cachedLabelWidth != expectedLabelWidth || cachedLabel != expectedLabel) {
+        std::cerr << "FAIL: bold glyph cache must preserve measured width and rendered pixels\n";
+        return 1;
+    }
+    if (boldGlyphsMeasured <= boldGlyphsBefore ||
+        s_boldGlyphCacheCount != boldGlyphsMeasured) {
+        std::cerr << "FAIL: width and rendering must share one bold glyph rasterization\n";
+        return 1;
+    }
+    chineseTextWidth(detailLabel, 2);
+    if (s_boldGlyphCacheCount != boldGlyphsMeasured) {
+        std::cerr << "FAIL: repeated bold text measurement must reuse cached glyphs\n";
+        return 1;
+    }
+    std::cout << "bold detail glyphs are rasterized once with identical pixels\n";
     std::cout << "Chinese text buffer checks passed\n";
     FT_Done_Face(face);
     FT_Done_FreeType(library);

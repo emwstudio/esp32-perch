@@ -4,6 +4,8 @@ import subprocess
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+radar_source = (ROOT / "src/radar_ui.cpp").read_text(encoding="utf-8")
+assert "drawLockMarker" not in radar_source, "AI must not overlay a corner frame, ring, cross or any other target marker"
 
 ARDUINO_STUB = r'''
 #pragma once
@@ -69,10 +71,18 @@ public:
     int radarSpans = 0;
     bool radarSpanHasBackground = false;
     int statusClears = 0;
+    int statusClearX = -1;
+    int statusClearWidth = -1;
+    int subtitleClears = 0;
     int confidenceClearY = -1;
     void fillScreen(uint16_t color) { fillCalls++; screenColor = color; }
     void fillRect(int16_t x, int16_t y, int16_t w, int16_t h, uint16_t color) {
-        if (x == 320 && y == 16 && w == 160 && h == 44 && color == rgb565(4, 10, 28)) statusClears++;
+        if (x == 216 && y == 16 && w == 264 && h == 44 && color == rgb565(4, 10, 28)) {
+            statusClears++;
+            statusClearX = x;
+            statusClearWidth = w;
+        }
+        if (x == 0 && y == 52 && w == 300 && h == 24 && color == rgb565(4, 10, 28)) subtitleClears++;
         if (x == 344 && w == 136 && color == rgb565(4, 10, 28)) confidenceClearY = y;
         if (x == 60 && y == 60 && w == 360 && h == 360 && color == 0x0000) radarAreaClears++;
         if (x == 0 && y == 0 && w == 480 && h == 184) headerColor = color;
@@ -140,7 +150,10 @@ public:
             cardinalForeground.push_back(textForeground);
             cardinalBackground.push_back(textBackground);
             cardinalTransparent.push_back(!textHasBackground);
-        } else if (!strcmp(text, "AI") || !strcmp(text, "REC") || !strcmp(text, "TX")) {
+        } else if (!strcmp(text, "AI") || !strcmp(text, "REC") || !strcmp(text, "TX")
+                   || !strcmp(text, "STBY") || !strcmp(text, "BirdNET")
+                   || !strcmp(text, "MiniCPM5") || !strcmp(text, "VoxCPM2")
+                   || !strcmp(text, "WAV UDP") || !strcmp(text, "DETAIL")) {
             builtInStatus = text;
             builtInStatusX = cursorX;
             builtInStatusY = cursorY;
@@ -220,6 +233,7 @@ constexpr uint16_t rgb565(uint8_t r, uint8_t g, uint8_t b) {
 '''
 
 TEST_SOURCE = r'''
+#include <algorithm>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -520,10 +534,8 @@ int main() {
               << ", flushes: " << canvasFlushes
               << ", transparent calls: " << (s_gridCanvas ? s_gridCanvas->transparentBitmaps : 0)
               << ", first color: " << (radarLineColors.empty() ? 0 : radarLineColors[0]) << "\n";
-    expect(radarLineColors.size() == 280
-           && radarLineColors[0] != rgb565(38, 170, 74)
-           && radarLineColors[242] == rgb565(38, 170, 74),
-           "afterglow is drawn first and the fluorescent grid is restored above it");
+    expect(radarLineColors.size() == 280 && gridGreen && tickGreen && sweepGreen,
+           "afterglow and the one-time static grid retain their independent colors");
     expect(canvasFlushes == 1 && s_canvas->canvasBackground == ((0 << 11) | (2 << 5) | 3)
            && s_gridCanvas && s_gridCanvas->canvasBackground == rgb565(4, 10, 28)
            && s_display.screenColor == rgb565(4, 10, 28)
@@ -553,10 +565,10 @@ int main() {
     }
     expect(lightestChannels,
            "zero and dim afterglow pixels cannot darken the radar background or grid");
-    expect(builtInStatus == "AI" && hasBuiltIn("PERCH")
+    expect(builtInStatus == "BirdNET" && hasBuiltIn("PERCH")
            && hasBuiltIn("TGT") && hasBuiltIn("01") && hasBuiltIn("SIG") && hasBuiltIn("72%")
            && !hasBuiltIn("SCAN") && !hasBuiltIn("10s") && !hasText("小鸟雷达")
-           && !hasBuiltIn("MODEL") && !hasBuiltIn("BirdNET")
+           && !hasBuiltIn("MODEL")
            && !hasBuiltIn("CONF") && !hasText("W2/5") && !hasText("MAX 72%")
            && !hasText("GPIO18 开始") && !hasText("听声识鸟"),
            "radar uses PERCH with authentic TGT and SIG instruments without product/debug labels");
@@ -575,24 +587,20 @@ int main() {
     expect(builtInAt("72%", labelX, labelY, labelSize)
            && labelY == 438 && labelSize == 3 && labelX + 3 * 6 * 3 == 456,
            "live signal confidence uses the built-in size-3 font and right-aligns at 24px");
-    expect(builtInStatus == "AI" && builtInStatusSize == 3 && builtInStatusY == 24
-           && builtInStatusColor == rgb565(255, 80, 70)
-           && builtInStatusX + 2 * 6 * 3 == 456 && builtInStatusHasBackground
+    expect(builtInStatus == "BirdNET" && builtInStatusSize == 3 && builtInStatusY == 24
+           && builtInStatusX + 7 * 6 * 3 == 456 && builtInStatusHasBackground
            && currentFontWeight == 400 && fontWeights.size() >= 2
            && fontWeights[fontWeights.size() - 2] == 600 && fontWeights.back() == 400,
            "top-right phase uses the upright built-in bold font inside the 24px margin");
     expect(s_display.statusClears == 1 && s_display.confidenceClearY == 438,
            "old phase and confidence pixels are cleared without touching captions or the radar canvas");
+    const int gridCirclesAfterFirstRadar = radarCircleCalls;
     RadarState recording{RadarPhase::REC, 1, 5, 0.0f, 1};
     radarUiDraw(recording);
+    expect(radarCircleCalls == gridCirclesAfterFirstRadar,
+           "the three static grid rings are rendered only once, not redrawn every frame");
     expect(builtInStatus == "REC" && builtInStatusColor == rgb565(70, 230, 130),
-           "REC is green to distinguish microphone capture from the red AI phase");
-    RadarState upload{RadarPhase::TX, 1, 5, 0.0f, 2};
-    radarUiDraw(upload);
-    expect(builtInStatus == "TX" && builtInStatusColor == rgb565(240, 190, 60)
-           && builtInStatusSize == 3 && builtInStatusY == 24
-           && builtInStatusX + 2 * 6 * 3 == 456 && builtInStatusHasBackground,
-           "TX is amber and keeps the upright built-in font, position and right alignment");
+           "REC is green to distinguish microphone capture from the breathing AI phase");
     expect(!hasText("FLIGHT") && !hasText("AIRPORT") && !hasText("RUNWAY"),
            "radar contains no plane-specific labels");
 
@@ -610,12 +618,57 @@ int main() {
            && ((after >> 5) & 0x3F) == decay((before >> 5) & 0x3F, (background >> 5) & 0x3F)
            && (after & 0x1F) == decay(before & 0x1F, background & 0x1F),
            "10fps radar preserves the previous sweep and fades it slowly by two levels per frame");
+    const uint16_t breathingStart = builtInStatusColor;
+    RadarState breathing = next;
+    breathing.frame += 5;
+    radarUiDraw(breathing);
+    expect(builtInStatus == "BirdNET" && builtInStatusColor == breathingStart
+           && s_display.statusClears == 3,
+           "state labels switch directly without breathing or redundant clears");
+    expect(s_display.subtitleClears == 0,
+           "the removed subtitle must not leave a flashing background clear below N");
+
+    RadarState modelStage = next;
+    modelStage.detail = "MiniCPM5";
+    radarUiDraw(modelStage);
+    expect(builtInStatus == "MiniCPM5" && s_display.statusClears == 4,
+           "the same AI phase can advance from BirdNET to MiniCPM5");
+    modelStage.detail = "VoxCPM2";
+    radarUiDraw(modelStage);
+    expect(builtInStatus == "VoxCPM2" && s_display.statusClears == 5,
+           "VoxCPM2 replaces MiniCPM5 in the original status position");
+    const size_t cardinalCountAfterStageChange = radarCardinals.size();
+    modelStage.detail = "UPLINK ERROR";
+    radarUiDraw(modelStage);
+    modelStage.detail = "BirdNET";
+    radarUiDraw(modelStage);
+    expect(s_display.statusClearX == 216 && s_display.statusClearWidth == 264,
+           "the complete previous status is erased, including a long UPLINK ERROR");
+    expect(radarCardinals.size() == cardinalCountAfterStageChange + 8,
+           "N/E/S/W are restored only when the phase changes, not every frame");
 
     RadarState full{RadarPhase::AI, 2, 5, 1.0f, 44};
     radarUiDraw(full);
     expect(builtInAt("100%", labelX, labelY, labelSize)
            && labelY == 438 && labelSize == 3 && labelX + 4 * 6 * 3 == 456,
            "100 percent signal fits completely inside the right-bottom safe area");
+
+    RadarState marked{RadarPhase::AI, 2, 5, 0.75f, 0};
+    marked.lockX = 180;
+    marked.lockY = 120;
+    radarLineColors.clear();
+    radarUiDraw(marked);
+    expect(std::count(radarLineColors.begin(), radarLineColors.end(), C_TICK) == 0
+           && std::count(radarLineColors.begin(), radarLineColors.end(), C_GRID) == 0,
+           "AI keeps only the sweep and instruments, without any target overlay");
+    RadarState recordingWithoutLock{RadarPhase::REC, 1, 5, 0.0f, 52};
+    recordingWithoutLock.lockX = 180;
+    recordingWithoutLock.lockY = 120;
+    radarLineColors.clear();
+    radarUiDraw(recordingWithoutLock);
+    expect(std::count(radarLineColors.begin(), radarLineColors.end(), C_TICK) == 0
+           && std::count(radarLineColors.begin(), radarLineColors.end(), C_GRID) == 0,
+           "REC never shows the AI target blip");
 
     radarUiReset();
     RadarState empty{RadarPhase::STBY, 0, 5, 0.0f, 0};
@@ -625,6 +678,8 @@ int main() {
            && builtInAt("00%", labelX, labelY, labelSize)
            && labelY == 438 && labelSize == 3 && labelX + 3 * 6 * 3 == 456,
            "an empty scan shows TGT 00 and SIG 00% without inventing a target");
+    expect(s_gridCanvas->getFramebuffer()[0] == expectedGrid.getFramebuffer()[0],
+           "each afterglow composite must restore the static base grid instead of accumulating trails");
 
     if (failures == 0) std::cout << "BirdNET UI checks passed\n";
     return failures == 0 ? 0 : 1;

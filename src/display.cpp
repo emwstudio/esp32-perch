@@ -125,7 +125,7 @@ void PsramCanvas::drawWedgeLine(int32_t x0, int32_t y0, int32_t x1, int32_t y1,
 
 bool boardDisplayBegin() {
     Wire.begin(board::IIC_SDA, board::IIC_SCL);
-    if (!s_gfx.begin()) return false;
+    if (!s_gfx.begin(80000000)) return false;
     s_bus.writeC8D8(0x36, 0xA0);
     s_gfx.fillScreen(RGB565_BLACK);
     s_gfx.setBrightness(200);

@@ -43,6 +43,10 @@ struct LogicalButton {
 TouchDrvCST92xx s_touch;
 LogicalButton s_zone[3];
 bool s_ready = false;
+bool s_tapTracking = false;
+bool s_tapReleased = false;
+int16_t s_tapX = 0;
+int16_t s_tapY = 0;
 }
 
 void buttonsBegin() {
@@ -66,6 +70,14 @@ void buttonsUpdate() {
     bool down[3] = {false, false, false};
     int16_t x[2], y[2];
     const uint8_t count = s_touch.getPoint(x, y, s_touch.getSupportTouchPoint());
+    if (count) {
+        s_tapTracking = true;
+        s_tapX = x[0];
+        s_tapY = y[0];
+    } else if (s_tapTracking) {
+        s_tapTracking = false;
+        s_tapReleased = true;
+    }
     for (uint8_t i = 0; i < count; i++) {
         if (y[i] < TOUCH_HIT_Y) continue;
         int zone = (int)((int32_t)x[i] * 3 / board::LCD_WIDTH);
@@ -93,4 +105,10 @@ bool btnPressedFor(uint8_t index, uint32_t ms) {
 
 bool btnWasReleased(uint8_t index) {
     return index <= BTN_C && s_zone[index].takeRelease();
+}
+
+bool buttonsTakeTap(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
+    if (!s_tapReleased) return false;
+    s_tapReleased = false;
+    return s_tapX >= x0 && s_tapX <= x1 && s_tapY >= y0 && s_tapY <= y1;
 }

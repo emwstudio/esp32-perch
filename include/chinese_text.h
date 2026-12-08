@@ -4,6 +4,8 @@
 
 void chineseTextBegin();
 bool chineseTextReady();
+bool chineseTextWarmupStep();
+void chineseTextWarmupAbort();
 bool chineseTextSetWeight(uint16_t weight);
 int chineseTextWidth(const char* text, uint8_t size);
 void chineseTextDrawBuffer(uint16_t* pixels, int bufferWidth, int bufferHeight,

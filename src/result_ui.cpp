@@ -114,6 +114,54 @@ TextFitResult resultUiText(int16_t x, int16_t y, int16_t width, int16_t height,
     return TextFitResult::FAILED;
 }
 
+TextFitResult resultUiTextBuffer(uint16_t* pixels, int bufferWidth, int bufferHeight,
+                                 int16_t x, int16_t y, int16_t width, int16_t height,
+                                 const char* text, uint8_t maxSize, uint8_t minSize,
+                                 uint16_t color, uint16_t background) {
+    if (!pixels || bufferWidth <= 0 || bufferHeight <= 0 || !chineseTextReady()) {
+        return TextFitResult::FAILED;
+    }
+    const bool missing = !text || !*text;
+    if (missing) text = "暂无资料";
+    char candidate[192];
+    snprintf(candidate, sizeof(candidate), "%s", text);
+
+    for (int size = maxSize; size >= (int)minSize; size--) {
+        const int measured = uiTextWidth(candidate, (uint8_t)size);
+        if (measured > 0 && measured <= width && size * 14 <= height) {
+            chineseTextDrawBuffer(pixels, bufferWidth, bufferHeight, x, y,
+                                  (uint8_t)size, color, background, candidate);
+            if (missing) return TextFitResult::MISSING;
+            return size == maxSize ? TextFitResult::OK : TextFitResult::SHRUNK;
+        }
+    }
+
+    char truncated[192];
+    snprintf(truncated, sizeof(truncated), "%s", candidate);
+    while (uiTextWidth(candidate, minSize) > 0 && *truncated) {
+        size_t cut = strlen(truncated);
+        do {
+            cut--;
+        } while (cut > 0 && (((uint8_t)truncated[cut] & 0xC0) == 0x80));
+        truncated[cut] = 0;
+        snprintf(candidate, sizeof(candidate), "%s...", truncated);
+        const int measured = uiTextWidth(candidate, minSize);
+        if (measured > 0 && measured <= width && minSize * 14 <= height) {
+            chineseTextDrawBuffer(pixels, bufferWidth, bufferHeight, x, y,
+                                  minSize, color, background, candidate);
+            return missing ? TextFitResult::MISSING : TextFitResult::ELLIPSIZED;
+        }
+    }
+
+    snprintf(candidate, sizeof(candidate), "暂无资料");
+    const int fallbackWidth = uiTextWidth(candidate, minSize);
+    if (fallbackWidth > 0 && fallbackWidth <= width && minSize * 14 <= height) {
+        chineseTextDrawBuffer(pixels, bufferWidth, bufferHeight, x, y,
+                              minSize, color, background, candidate);
+    }
+    return TextFitResult::FAILED;
+}
+
 void resultUiDraw(const CacheEntry& entry, float confidence, const char* status) {
     displayGfx().fillScreen(C_BG);
     displayGfx().fillRect(0, 0, 480, RESULT_HEADER_H, C_HEAD);

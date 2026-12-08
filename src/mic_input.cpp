@@ -1,7 +1,6 @@
 #include "mic_input.h"
 
 #include <Arduino.h>
-#include <ESP_I2S.h>
 #include <Wire.h>
 #include <esp_heap_caps.h>
 #include <string.h>
@@ -13,7 +12,6 @@
 #define GAIN_33DB 10
 #define WARMUP_MS 100
 
-static I2SClass s_rx(I2S_NUM_1);
 static uint8_t* s_window = nullptr;
 static int16_t s_raw[2048];
 
@@ -105,11 +103,8 @@ size_t micRecordWindow(uint32_t sampleRate, uint32_t ms, uint8_t* out, size_t ca
 
     size_t produced = 0;
     audioEnterSafeSilence();
-    s_rx.setPins(board::I2S_BCLK, board::I2S_LRCK, -1, board::I2S_DIN, board::I2S_MCLK);
-    s_rx.setTimeout(1000);
-    if (!s_rx.begin(I2S_MODE_STD, sampleRate, I2S_DATA_BIT_WIDTH_16BIT,
-                    I2S_SLOT_MODE_MONO)) {
-        Serial.println("mic: I2S RX init failed");
+    if (!audioConfigureMicrophone(sampleRate)) {
+        Serial.println("mic: shared I2S configuration failed");
         goto finish;
     }
     if (!es7210Start()) {
@@ -129,13 +124,13 @@ size_t micRecordWindow(uint32_t sampleRate, uint32_t ms, uint8_t* out, size_t ca
                 Serial.println("mic: capture timeout");
                 goto finish;
             }
-            const size_t bytes = s_rx.readBytes((char*)s_raw, sizeof(s_raw));
+            const size_t bytes = audioMicrophoneRead((uint8_t*)s_raw, sizeof(s_raw));
             if (bytes == 0 || bytes % 2 != 0) {
                 Serial.printf("mic: RX read failed, bytes=%u error=%d\n",
-                              (unsigned)bytes, s_rx.lastError());
+                              (unsigned)bytes, audioMicrophoneLastError());
                 goto finish;
             }
-            const size_t frames = bytes / 2;
+            const size_t frames = bytes / sizeof(int16_t);
             for (size_t i = 0; i < frames && capturedFrames < totalFrames; i++) {
                 const int16_t sample = s_raw[i];
                 if (discardedFrames < warmupFrames) {
@@ -150,7 +145,6 @@ size_t micRecordWindow(uint32_t sampleRate, uint32_t ms, uint8_t* out, size_t ca
     }
 
 finish:
-    s_rx.end();
     es7210Stop();
     if (!audioRestorePlayback()) {
         Serial.println("mic: playback restore failed");

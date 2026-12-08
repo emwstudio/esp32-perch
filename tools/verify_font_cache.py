@@ -70,6 +70,7 @@ void sdLock() {}
 void sdUnlock() {}
 
 int main() {
+    s_pixels = (uint16_t*)heap_caps_malloc(480 * 64 * sizeof(uint16_t), 0);
     if (FT_Init_FreeType(&s_library)) return 2;
     if (openFont("assets/fonts/NotoSansSC.ttf") != FT_Err_Ok) return 3;
     s_ready = true;

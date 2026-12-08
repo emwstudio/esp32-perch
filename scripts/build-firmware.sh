@@ -22,11 +22,33 @@ PYTHON="${PYTHON:-$DEFAULT_PYTHON}"
 ESPTOOL="${ESPTOOL:-$HOME/.platformio/packages/tool-esptoolpy/esptool.py}"
 
 [ -f "$ESPTOOL" ] || { echo "missing: $ESPTOOL" >&2; exit 1; }
-VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+if [ -n "${PERCH_RELEASE_VERSION:-}" ]; then
+  VERSION="$PERCH_RELEASE_VERSION"
+else
+  VERSION="$(git -C "$ROOT" describe --tags --always --dirty 2>/dev/null || echo dev)"
+fi
 
 mkdir -p "$OUT"
 rm -f "$OUT"/lyrebird-fire.bin "$OUT"/lyrebird-cores3.bin \
       "$OUT"/manifest-fire.json "$OUT"/manifest-cores3.json
+
+WORLD_ASSET="$ROOT/assets/bird-maps/world.rgb565"
+WORLD_SHA256="3e6220113df23219e26f94def17a0d5393558c52fbd985faf0135acf2a9861bd"
+if [ ! -f "$WORLD_ASSET" ]; then
+  mkdir -p "$(dirname "$WORLD_ASSET")"
+  if [ -f "$ROOT/.superpowers/birdnet-cache/birds/world.rgb565" ]; then
+    cp "$ROOT/.superpowers/birdnet-cache/birds/world.rgb565" "$WORLD_ASSET"
+  else
+    if [ -x "$ROOT/.venv/bin/python" ]; then
+      WORLD_PYTHON="$ROOT/.venv/bin/python"
+    else
+      WORLD_PYTHON="$PYTHON"
+    fi
+    "$WORLD_PYTHON" "$ROOT/tools/natural_earth_world.py" --output "$WORLD_ASSET"
+  fi
+fi
+"$PYTHON" -c 'import hashlib,sys,zlib; data=open(sys.argv[1],"rb").read(); assert len(data)==184320, "world size mismatch"; assert hashlib.sha256(data).hexdigest()==sys.argv[2], "world SHA256 mismatch"; assert f"{zlib.crc32(data)&0xffffffff:08x}"=="f300e9b3", "world CRC mismatch"' \
+  "$WORLD_ASSET" "$WORLD_SHA256"
 
 echo "==> building $ENV_NAME"
 "$PIO" run -e "$ENV_NAME" -d "$ROOT"

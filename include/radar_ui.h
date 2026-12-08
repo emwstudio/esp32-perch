@@ -5,7 +5,6 @@
 enum class RadarPhase : uint8_t {
     STBY,
     REC,
-    TX,
     AI,
 };
 
@@ -16,6 +15,9 @@ struct RadarState {
     float bestConfidence = 0.0f;
     uint32_t frame = 0;
     const char* detail = nullptr;
+    uint16_t detailColor = 0xFFFF;
+    int16_t lockX = -1;
+    int16_t lockY = -1;
 };
 
 void radarUiReset();

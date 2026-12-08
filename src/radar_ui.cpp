@@ -11,9 +11,11 @@
 namespace {
 PsramCanvas* s_canvas = nullptr;
 PsramCanvas* s_gridCanvas = nullptr;
+PsramCanvas* s_baseGridCanvas = nullptr;
 bool s_canvasFailed = false;
 bool s_gridCanvasFailed = false;
-RadarPhase s_lastPhase = RadarPhase::STBY;
+bool s_baseGridCanvasFailed = false;
+char s_lastStatus[16] = {0};
 int s_lastPercent = -1;
 bool s_textDirty = true;
 
@@ -23,22 +25,22 @@ const uint16_t R_TEXT = RGB565_WHITE;
 const uint16_t C_GRID = rgb565(38, 170, 74);
 const uint16_t C_TICK = rgb565(190, 230, 205);
 
-const char* phaseName(RadarPhase phase) {
-    switch (phase) {
-        case RadarPhase::REC: return "REC";
-        case RadarPhase::TX: return "TX";
-        case RadarPhase::AI: return "AI";
-        default: return "STBY";
+const char* phaseName(RadarPhase phase, const char* detail) {
+    if (phase == RadarPhase::REC) return "REC";
+    if (phase == RadarPhase::STBY && (!detail || !detail[0])) return "STBY";
+    if (detail && detail[0]) {
+        for (const uint8_t* value = (const uint8_t*)detail; *value; value++) {
+            if (*value < 32 || *value > 126) return "ERROR";
+        }
+        return detail;
     }
+    return "BirdNET";
 }
 
-uint16_t phaseColor(RadarPhase phase) {
-    switch (phase) {
-        case RadarPhase::REC: return rgb565(70, 230, 130);
-        case RadarPhase::TX: return rgb565(240, 190, 60);
-        case RadarPhase::AI: return rgb565(255, 80, 70);
-        default: return R_TEXT;
-    }
+uint16_t phaseColor(RadarPhase phase, uint32_t) {
+    if (phase == RadarPhase::AI) return rgb565(255, 224, 64);
+    if (phase == RadarPhase::REC) return rgb565(70, 230, 130);
+    return R_TEXT;
 }
 
 uint16_t sweepColor(int value) {
@@ -129,7 +131,7 @@ void drawCardinals() {
 void radarUiReset() {
     if (s_canvas) s_canvas->fillScreen(R_CANVAS_BG);
     displayGfx().fillScreen(R_BG);
-    s_lastPhase = RadarPhase::STBY;
+    s_lastStatus[0] = 0;
     s_lastPercent = -1;
     s_textDirty = true;
 }
@@ -154,16 +156,30 @@ void radarUiDraw(const RadarState& state) {
             s_gridCanvasFailed = true;
             Serial.println("radar: grid canvas allocation failed");
         }
+        if (s_gridCanvas) s_gridCanvas->fillScreen(R_BG);
+        if (!s_baseGridCanvas && !s_baseGridCanvasFailed) {
+            s_baseGridCanvas = new PsramCanvas(360, 360, 60, 60);
+            if (!s_baseGridCanvas || !s_baseGridCanvas->begin()) {
+                delete s_baseGridCanvas;
+                s_baseGridCanvas = nullptr;
+                s_baseGridCanvasFailed = true;
+                Serial.println("radar: base grid canvas allocation failed");
+            }
+            if (s_baseGridCanvas) drawGridAndTarget(s_baseGridCanvas, state);
+        }
     }
 
     if (s_textDirty) {
         cornerText(24, 24, 3, R_TEXT, "PERCH");
     }
-    const bool phaseChanged = s_textDirty || state.phase != s_lastPhase;
+    const char* status = phaseName(state.phase, state.detail);
+    const bool phaseChanged = s_textDirty || strcmp(status, s_lastStatus) != 0;
     if (phaseChanged) {
-        const char* phase = phaseName(state.phase);
-        displayGfx().fillRect(320, 16, 160, 44, R_BG);
-        cornerRight(456, 24, 3, phaseColor(state.phase), phase);
+        Serial.printf("radar: status=%s phase=%u frame=%lu\n", status,
+                      (unsigned)state.phase, (unsigned long)state.frame);
+        displayGfx().fillRect(216, 16, 264, 44, R_BG);
+        drawCardinals();
+        cornerRight(456, 24, 3, phaseColor(state.phase, state.frame), status);
     }
     int percent = (int)(state.bestConfidence * 100.0f + 0.5f);
     if (percent < 0) percent = 0;
@@ -198,9 +214,13 @@ void radarUiDraw(const RadarState& state) {
              cy - (int)(166 * sinf(leading)), sweepColor(255), 2);
 
     if (s_gridCanvas) {
-        drawGridAndTarget(s_gridCanvas, state);
-        const uint16_t* glow = s_canvas->getFramebuffer();
         uint16_t* grid = s_gridCanvas->getFramebuffer();
+        if (s_baseGridCanvas) {
+            memcpy(grid, s_baseGridCanvas->getFramebuffer(), 360 * 360 * sizeof(uint16_t));
+        } else {
+            drawGridAndTarget(s_gridCanvas, state);
+        }
+        const uint16_t* glow = s_canvas->getFramebuffer();
         for (int i = 0; i < 360 * 360; i++) {
             if (glow[i] == R_CANVAS_BG) continue;
             const uint16_t glowRed = (glow[i] >> 11) & 0x1F;
@@ -219,11 +239,12 @@ void radarUiDraw(const RadarState& state) {
         drawGridAndTarget(s_canvas, state);
         s_canvas->flush();
     }
-    drawCardinals();
-    cornerText(24, 416, 2, C_TICK, "TGT");
-    cornerRight(456, 416, 2, C_TICK, "SIG");
+    if (s_textDirty) {
+        cornerText(24, 416, 2, C_TICK, "TGT");
+        cornerRight(456, 416, 2, C_TICK, "SIG");
+    }
 
-    s_lastPhase = state.phase;
+    snprintf(s_lastStatus, sizeof(s_lastStatus), "%s", status);
     s_lastPercent = percent;
     s_textDirty = false;
 }

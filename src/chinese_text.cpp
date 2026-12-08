@@ -21,7 +21,7 @@ FT_Face s_face = nullptr;
 FT_StreamRec s_stream = {};
 bool s_ready = false;
 uint32_t s_fontWeight = 400;
-uint16_t s_pixels[480 * 64];
+uint16_t* s_pixels = nullptr;
 
 const char* const FONT_PATHS[] = {
     "/NotoSansSC.ttf",
@@ -130,10 +130,24 @@ struct CachedGlyph {
 };
 
 CachedGlyph s_glyphCache[128];
+CachedGlyph s_boldGlyphCache[96];
 uint16_t s_glyphCacheCount = 0;
+uint16_t s_boldGlyphCacheCount = 0;
 int s_cacheHeight = 0;
 int s_cacheBaseline = 0;
 bool s_cacheBuilt = false;
+bool s_cacheWarming = false;
+uint16_t s_cachePreviousWeight = 400;
+const char* s_warmupText = nullptr;
+const char CACHE_CHARACTERS[] =
+    "群鸟合唱音量声上一只模式下长按减暂停恢复增已正在关机独标题"
+    "0123456789/%DSPv .<>-"
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+    ".,'()&";
+char s_widthCacheText[192] = {0};
+uint8_t s_widthCacheSize = 0;
+uint16_t s_widthCacheWeight = 0;
+int s_widthCacheWidth = 0;
 
 CachedGlyph* findCachedGlyph(uint32_t codepoint) {
     for (uint16_t i = 0; i < s_glyphCacheCount; i++) {
@@ -146,6 +160,36 @@ CachedGlyph* cachedGlyph(uint32_t codepoint, uint8_t size) {
     return size == 2 && s_cacheBuilt && s_fontWeight == 400 ? findCachedGlyph(codepoint) : nullptr;
 }
 
+CachedGlyph* loadBoldGlyph(uint32_t codepoint) {
+    for (uint16_t index = 0; index < s_boldGlyphCacheCount; index++) {
+        if (s_boldGlyphCache[index].codepoint == codepoint) return &s_boldGlyphCache[index];
+    }
+    if (s_boldGlyphCacheCount >= 96 ||
+        FT_Load_Char(s_face, codepoint, FT_LOAD_RENDER) != FT_Err_Ok) return nullptr;
+    FT_GlyphSlot_Embolden(s_face->glyph);
+    const FT_GlyphSlot glyph = s_face->glyph;
+    const size_t bytes = (size_t)glyph->bitmap.width * glyph->bitmap.rows;
+    uint8_t* pixels = nullptr;
+    if (bytes) {
+        pixels = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!pixels) return nullptr;
+        for (unsigned int row = 0; row < glyph->bitmap.rows; row++) {
+            memcpy(pixels + row * glyph->bitmap.width,
+                   glyph->bitmap.buffer + row * glyph->bitmap.pitch,
+                   glyph->bitmap.width);
+        }
+    }
+    CachedGlyph& entry = s_boldGlyphCache[s_boldGlyphCacheCount++];
+    entry.codepoint = codepoint;
+    entry.left = glyph->bitmap_left;
+    entry.top = glyph->bitmap_top;
+    entry.advance = glyph->advance.x >> 6;
+    entry.width = glyph->bitmap.width;
+    entry.rows = glyph->bitmap.rows;
+    entry.pixels = pixels;
+    return &entry;
+}
+
 bool setFontWeight(uint16_t weight) {
     if (!s_face || weight < 100 || weight > 900) return false;
     s_fontWeight = weight;
@@ -153,47 +197,64 @@ bool setFontWeight(uint16_t weight) {
 }
 
 void ensureGlyphCache() {
-    if (s_cacheBuilt || !s_face) return;
-    const uint32_t previousWeight = s_fontWeight;
-    setFontWeight(400);
-    s_cacheBuilt = true;
-    FT_Set_Pixel_Sizes(s_face, 0, fontPixels(2));
-    s_cacheHeight = s_face->size->metrics.height >> 6;
-    s_cacheBaseline = s_face->size->metrics.ascender >> 6;
-    static const char characters[] =
-        "群鸟合唱音量声上一只模式下长按减暂停恢复增已正在关机独标题"
-        "0123456789/%DSPv .<>-"
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-        ".,'()&";
-    const char* text = characters;
-    while (*text && s_glyphCacheCount < 128) {
-        const uint32_t codepoint = nextCodepoint(text);
+    while (!chineseTextWarmupStep()) {}
+}
+}
+
+void chineseTextWarmupAbort() {
+    if (!s_cacheWarming) return;
+    s_cacheWarming = false;
+    s_warmupText = nullptr;
+    setFontWeight(s_cachePreviousWeight);
+}
+
+bool chineseTextWarmupStep() {
+    if (s_cacheBuilt || !s_face) return true;
+    if (!s_cacheWarming) {
+        s_cacheWarming = true;
+        s_cachePreviousWeight = s_fontWeight;
+        setFontWeight(400);
+        FT_Set_Pixel_Sizes(s_face, 0, fontPixels(2));
+        s_cacheHeight = s_face->size->metrics.height >> 6;
+        s_cacheBaseline = s_face->size->metrics.ascender >> 6;
+        s_warmupText = CACHE_CHARACTERS;
+    }
+    while (*s_warmupText && s_glyphCacheCount < 128) {
+        const uint32_t codepoint = nextCodepoint(s_warmupText);
         if (findCachedGlyph(codepoint)) continue;
-        if (FT_Load_Char(s_face, codepoint, FT_LOAD_RENDER) != FT_Err_Ok) continue;
-        const FT_GlyphSlot glyph = s_face->glyph;
-        const size_t bytes = (size_t)glyph->bitmap.width * glyph->bitmap.rows;
-        uint8_t* pixels = nullptr;
-        if (bytes) {
-            pixels = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-            if (!pixels) continue;
-            for (unsigned int row = 0; row < glyph->bitmap.rows; row++) {
-                memcpy(pixels + row * glyph->bitmap.width,
-                       glyph->bitmap.buffer + row * glyph->bitmap.pitch,
-                       glyph->bitmap.width);
+        if (FT_Load_Char(s_face, codepoint, FT_LOAD_RENDER) == FT_Err_Ok) {
+            const FT_GlyphSlot glyph = s_face->glyph;
+            const size_t bytes = (size_t)glyph->bitmap.width * glyph->bitmap.rows;
+            uint8_t* pixels = nullptr;
+            if (bytes) {
+                pixels = (uint8_t*)heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                if (pixels) {
+                    for (unsigned int row = 0; row < glyph->bitmap.rows; row++) {
+                        memcpy(pixels + row * glyph->bitmap.width,
+                               glyph->bitmap.buffer + row * glyph->bitmap.pitch,
+                               glyph->bitmap.width);
+                    }
+                }
+            }
+            if (!bytes || pixels) {
+                CachedGlyph& entry = s_glyphCache[s_glyphCacheCount++];
+                entry.codepoint = codepoint;
+                entry.left = glyph->bitmap_left;
+                entry.top = glyph->bitmap_top;
+                entry.advance = glyph->advance.x >> 6;
+                entry.width = glyph->bitmap.width;
+                entry.rows = glyph->bitmap.rows;
+                entry.pixels = pixels;
             }
         }
-        CachedGlyph& entry = s_glyphCache[s_glyphCacheCount++];
-        entry.codepoint = codepoint;
-        entry.left = glyph->bitmap_left;
-        entry.top = glyph->bitmap_top;
-        entry.advance = glyph->advance.x >> 6;
-        entry.width = glyph->bitmap.width;
-        entry.rows = glyph->bitmap.rows;
-        entry.pixels = pixels;
+        break;
     }
+    if (*s_warmupText && s_glyphCacheCount < 128) return false;
+    s_cacheBuilt = true;
+    s_cacheWarming = false;
     Serial.printf("font: cached %u glyphs\n", (unsigned)s_glyphCacheCount);
-    setFontWeight(previousWeight);
-}
+    setFontWeight(s_cachePreviousWeight);
+    return true;
 }
 
 bool chineseTextSetWeight(uint16_t weight) {
@@ -201,10 +262,17 @@ bool chineseTextSetWeight(uint16_t weight) {
 }
 
 void chineseTextBegin() {
+    if (!s_pixels) {
+        s_pixels = (uint16_t*)heap_caps_malloc(480 * 64 * sizeof(uint16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    }
+    if (!s_pixels) {
+        Serial.println("font: PSRAM bitmap allocation failed");
+        return;
+    }
     SPI.begin(board::SD_SCK, board::SD_MISO, board::SD_MOSI, board::SD_CS);
     delay(1000);
     sdLock();
-    const bool mounted = s_sdfat.begin(board::SD_CS, SD_SCK_MHZ(20));
+    const bool mounted = s_sdfat.begin(board::SD_CS, SD_SCK_MHZ(40));
     sdUnlock();
     if (!mounted) {
         Serial.printf("font: SdFat mount failed code=%02X data=%02X\n",
@@ -232,13 +300,19 @@ void chineseTextBegin() {
 bool chineseTextReady() { return s_ready; }
 
 int chineseTextWidth(const char* text, uint8_t size) {
-    if (!s_ready) return 0;
+    if (!s_ready || !text) return 0;
+    const bool cacheable = strlen(text) < sizeof(s_widthCacheText);
+    if (cacheable && s_widthCacheSize == size && s_widthCacheWeight == s_fontWeight &&
+        !strcmp(s_widthCacheText, text)) {
+        return s_widthCacheWidth;
+    }
     ensureGlyphCache();
     if (FT_Set_Pixel_Sizes(s_face, 0, fontPixels(size)) != FT_Err_Ok) return 0;
     int width = 0;
     while (*text) {
         const uint32_t codepoint = nextCodepoint(text);
         const CachedGlyph* cached = cachedGlyph(codepoint, size);
+        if (!cached && size == 2 && s_fontWeight == 700) cached = loadBoldGlyph(codepoint);
         if (cached) {
             width += cached->advance;
             continue;
@@ -247,6 +321,12 @@ int chineseTextWidth(const char* text, uint8_t size) {
         if (FT_Load_Char(s_face, codepoint, loadFlags) != FT_Err_Ok) break;
         if (s_fontWeight > 400) FT_GlyphSlot_Embolden(s_face->glyph);
         width += s_face->glyph->advance.x >> 6;
+    }
+    if (cacheable) {
+        snprintf(s_widthCacheText, sizeof(s_widthCacheText), "%s", text);
+        s_widthCacheSize = size;
+        s_widthCacheWeight = s_fontWeight;
+        s_widthCacheWidth = width;
     }
     return width;
 }
@@ -278,6 +358,7 @@ int renderText(uint16_t* pixels, int bufferWidth, int bufferHeight,
     while (*text) {
         const uint32_t codepoint = nextCodepoint(text);
         const CachedGlyph* cached = cachedGlyph(codepoint, size);
+        if (!cached && size == 2 && s_fontWeight == 700) cached = loadBoldGlyph(codepoint);
         int bitmapLeft;
         int bitmapTop;
         int advance;

@@ -1,325 +1,261 @@
-# PERCH｜ESP32 小鸟雷达与鸟叫合成器
+# PERCH v1.2｜候鸟雷达与阳台塔台
 
-PERCH 是一个基于 ESP32-S3 的系列项目，使用 2.16 英寸 AMOLED 屏幕：
+PERCH 是一个基于 **ESP32-S3 + 2.16 英寸 AMOLED** 的鸟类互动项目。v1.2 将鸟声识别、候鸟迁徙资料和航空塔台角色扮演组合在一起：设备听取鸟叫，BirdNET 给出可能鸟种，MiniCPM 生成参考航线与塔台文案，VoxCPM2 合成语音，最后由 ESP32 展示“候鸟航班”并流式播放播报。
 
-- **v1.0｜鸟叫合成器**：用鸟类鸣管物理模型实时合成 2423 种鸟叫，提供中文界面、群鸟合唱、单鸟应答和独奏。
-- **v1.1｜小鸟雷达**：用麦克风听取鸟叫，在 Mac 上运行 BirdNET 识别种类，再让 ESP32 显示中文资料和贴纸，并播放 Lyrebird 实时合成的鸟叫。
+> 这里的“雷达”和“降落”是交互设计，不是雷达波探测或真实航空指挥。路线为 AI 参考，跑道、高度、距离、地速和风向风速均为仿真数据，不是对真实鸟只的定位或轨迹观测。
 
-> 演示中的合成声音不是预置录音。v1.0 的触摸合成器与 v1.1 的听声识鸟均可在同一款开发板上复现。
+## 实机效果图
 
-[视频讲解](#视频讲解) · [版本与素材](#系列版本与素材) · [v1.1 复现](#v11-复现) · [v1.0 复现](#v10-复现) · [构建与验证](#构建与验证) · [许可证与致谢](#许可证与致谢)
+**待补充：v1.2 雷达扫描页与候鸟航班详情页实拍。**
 
-## 视频讲解
+<!--
+上传图片后取消注释，建议使用：
+![PERCH v1.2 雷达扫描页](docs/assets/perch-v1.2-radar.jpg)
+![PERCH v1.2 候鸟航班详情页](docs/assets/perch-v1.2-detail.jpg)
+-->
 
-每一期对应的视频讲解统一发布在以下账号，可在这里查看 v1.0、v1.1 及后续版本：
+## Demo 视频
 
-| 平台 | 每一期视频讲解地址 |
-| --- | --- |
-| [![X 视频讲解](https://img.shields.io/badge/X-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-000000?logo=x&logoColor=white)](https://x.com/emwstudio) | **X**：<https://x.com/emwstudio> |
-| [![B 站视频讲解](https://img.shields.io/badge/B%E7%AB%99-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-00A1D6?logo=bilibili&logoColor=white)](https://space.bilibili.com/492428186) | **B 站**：<https://space.bilibili.com/492428186> |
-| [![YouTube 视频讲解](https://img.shields.io/badge/YouTube-%E8%A7%86%E9%A2%91%E8%AE%B2%E8%A7%A3-FF0000?logo=youtube&logoColor=white)](https://www.youtube.com/@emw_studio) | **YouTube**：<https://www.youtube.com/@emw_studio> |
+**待补充：v1.2 实机演示视频，包含录音、识别、详情展示与塔台播报。**
 
-## 系列版本与素材
+<!--
+上传视频后取消注释：
+[观看 PERCH v1.2 实机 Demo](docs/demo-v1.2.mp4)
+-->
 
-| 版本 | 主要功能 | 视频与图片素材 |
-| --- | --- | --- |
-| **v1.0（固件标签 v1.0.0）** | 2423 种鸟叫、中文界面、群鸟合唱、单鸟应答、独奏、触摸操作 | [GIF 预览](docs/demo.gif) · [4K Demo 视频](docs/demo.mp4) |
-| **v1.1（固件标签 `v1.1.0`）** | BirdNET 听声识鸟、雷达扫描、中文资料与贴纸、Lyrebird 合成音、DJI 收音、局域网桥接 | [实机效果图](docs/assets/perch-v1.1-radar.jpg) · [GIF 预览](docs/demo-v1.1.gif) · [4K Demo 视频](docs/demo-v1.1.mp4) |
+视频讲解账号：[B 站](https://space.bilibili.com/492428186) · [YouTube](https://www.youtube.com/@emw_studio) · [X](https://x.com/emwstudio)
 
-### v1.1 实机效果图
+## v1.2 功能
 
-![PERCH v1.1 小鸟雷达待机扫描界面](docs/assets/perch-v1.1-radar.jpg)
+- **程序化雷达**：荧光扫描、方位刻度和 `STBY → REC → BirdNET → MiniCPM5 → VoxCPM2` 状态反馈。
+- **听声识鸟**：在 Mac 上运行 BirdNET，按滑动窗口分析录音，输出候选鸟种和置信度。
+- **动态候鸟航班**：MiniCPM5-15B-A2.5B 生成鸟类资料、典型迁徙区域、杭州阳台经停和当次塔台文案。
+- **三层详情页**：中文鸟名与贴纸、迁飞时段与参考航程、繁殖地至越冬地航线、世界地图及“AI 参考，非观测轨迹”说明。
+- **流式塔台播报**：VoxCPM2 使用授权参考音合成语音，通过带 ACK、重传和 CRC 校验的 UDP 桥接发送到 ESP32，边生成、边传输、边播放。
+- **当次重播**：详情页短按重播本次语音，不再次调用模型；长按约 1 秒返回雷达。
+- **中文与贴纸缓存**：TF 卡保存鸟种身份资料和贴纸；每次识别仍重新生成动态路线、进近数据、文案和语音。
+- **完整记录**：Mac 保存实际播报文案、识别诊断和各阶段耗时，便于复核与制作字幕。
 
-### v1.1 Demo
+### 数据规模说明
 
-[![esp32-perch v1.1 小鸟雷达实机演示 GIF](docs/demo-v1.1.gif)](docs/demo-v1.1.mp4)
+本地预缓存覆盖 **huashu-bird-sticker 的 11011 个鸟种贴纸与中文资料**。这个数字是资料库规模，**不等于 BirdNET 可识别 11011 种，也不代表识别准确率承诺**。BirdNET 的可识别范围取决于其模型与标签。
 
-**[点击动画观看完整 v1.1 Demo（4K，约 28 秒，含声音）](docs/demo-v1.1.mp4)**。GIF 仅用于静音预览。
+## 工作流程
 
-### v1.0 Demo
+```text
+GPIO18 按键
+   ↓
+MacBook 麦克风 / DJI Mic / 板载 ES7210 麦克风
+   ↓
+BirdNET（Mac 本地推理）
+   ↓ 可能鸟种与置信度
+MiniCPM5-15B-A2.5B
+   ├─ 鸟类资料与典型迁徙区域
+   ├─ 杭州阳台经停与仿真进近
+   └─ 当次塔台文案
+   ↓
+VoxCPM2 语音合成
+   ↓ UDP 流式音频 + ACK / 重传 / CRC
+ESP32-S3：详情页显示与扬声器播放
+```
 
-[![esp32-perch v1.0 实机演示 GIF](docs/demo.gif)](docs/demo.mp4)
+鸟种贴纸与中文资料由 Mac 配对并写入 TF 缓存。动态航线、塔台文案和语音属于当次 session，不沿用旧识别的动态结果。
 
-**[点击动画观看完整 v1.0 Demo（4K，约 14 秒，含声音）](docs/demo.mp4)**。GIF 仅用于静音预览。
+## 快速开始
 
-## v1.1：小鸟雷达
+### 1. 硬件与服务
 
-### 工作流程
+- [Waveshare ESP32-S3-Touch-AMOLED-2.16](https://docs.waveshare.com/ESP32-S3-Touch-AMOLED-2.16)，480×480，ESP32-S3R8。
+- TF 卡，用于中文字体、身份缓存和固定塔台提示音。
+- 一台 macOS 电脑；当前实机流程在 MacBook 上验证。
+- 开发板与电脑连接同一路由器，首次烧录使用 USB，之后可独立供电并通过 Wi-Fi 工作。
+- ModelBest API Key，以及**已获授权**的音色参考 WAV 和对应逐字稿。
 
-1. 第一次按 `IO18` 开始录音，第二次按停止；建议录制约 6 秒，最短 3 秒，最长 30 秒自动停止。
-2. Mac 使用 BirdNET Analyzer 2.4 分析录音，按 1.5 秒步长切 3 秒窗口并取最高分；当前模型为 **6522 个类别**。
-3. 宿主匹配 Lyrebird 合成音索引、花叔鸟类贴纸和中文资料，并按物种配对缓存到 TF 卡。
-4. ESP32 从 `REC → TX → AI → RESULT` 显示进度，结果页展示中文名、拉丁学名、命名者与年份、贴纸及 BirdNET 置信度。
-5. **只要进入结果页且该鸟有合成音，就直接播放**，不再以 60% 置信度额外阻止播放；无合成音时显示“暂无合成音”，不播放其他鸟替代。
-
-60% 阈值目前用于是否准备新的物种资料。低于 60% 但 TF 已有完整缓存时，也可进入结果页；低于 60% 且没有完整缓存时返回雷达页。低分不会自动反复重录。
-
-### 界面与节奏
-
-- 雷达页使用荧光绿扫描线、方位字母、目标数、置信度和 `STBY / REC / TX / AI` 状态。
-- 结果页左侧为加粗的中文名、拉丁学名、命名者与年份，右侧为 160×160 无外框贴纸。
-- 下方为单鸟合成动画，最底部仅显示 BirdNET 置信度及必要的降级状态。
-- 有合成音时以固定 `0.5` 数字增益，沿用 v1.0 的单物种泊松鸣叫节奏。
-- 录音、上传和推理期间静音；雷达页以 10 fps 扫描。
-- 不足 3 秒取消本次录音并返回 `STBY`；识别中短按可中止并重新开始；结果页短按返回雷达。
-
-### v1.1 复现
-
-#### 1. 准备硬件
-
-- ESP32-S3 AMOLED 开发板（480×480）与 TF 卡，具体引脚见硬件章节。
-- 一台运行 macOS 的 MacBook，当前版本在 macOS 上验证。
-- DJI Mic Mini 接收器与麦克风；本期手动起停识别使用 `PERCH_AUDIO_INPUT=dji`。
-- 开发板和 Mac 连接同一路由器。首次烧录需要一次 USB，之后可由电池供电并通过局域网工作。
-
-#### 2. 获取 v1.1 源码
+### 2. 获取源码
 
 ```bash
 git clone https://github.com/emwstudio/esp32-perch.git
 cd esp32-perch
-git switch --detach v1.1.0
 ```
 
-v1.1 需要根据自己的 Wi-Fi 和输入设备从源码构建，**不要直接烧录仓库中供 v1.0 使用的旧合并镜像**，也不要提交包含个人路由器凭据的固件。
+当前主分支对应 v1.2。旧稳定版本可通过 `v1.1.0`、`v1.0.0` 标签获取。
 
-#### 3. 准备 Mac 主机环境
+### 3. 准备 Mac 环境
 
 ```bash
 python3.14 -m venv .venv
 .venv/bin/python -m pip install \
   'birdnet==1.6.0' 'ai-edge-litert==2.4.1' \
   'onnxruntime==1.32.0' 'Pillow==11.3.0' \
-  'platformio==6.2.0' 'pyserial>=3.3'
+  'numpy' 'scipy' 'platformio==6.2.0' 'pyserial>=3.3' 'intelhex'
 brew install ffmpeg
 ```
 
-模型及标签的固定 SHA256 见 [听声识鸟协议与资源桥说明](docs/birdnet-protocol.md)。首次准备模型、贴纸和资料需要网络；模型准备好后 BirdNET 在 Mac 离线运行，命中 TF 配对缓存后无需重复下载贴纸资料。
+工具链使用 pioarduino `55.03.311`（Arduino-ESP32 3.3.11 / IDF 5.5.5）。首次运行 BirdNET 和准备新鸟种资料时需要网络。
 
-#### 4. 写入中文字体
+### 4. 写入中文字体
 
-先将 TF 卡插入开发板，把 `platformio.ini` 中的 `LYREBIRD_FONT_UPLOAD` 设为 `1` 并烧录，然后运行：
+将 TF 卡插入开发板，把 `platformio.ini` 中的 `LYREBIRD_FONT_UPLOAD` 设为 `1` 并烧录，然后运行：
 
 ```bash
 .venv/bin/python tools/push_font.py --port /dev/cu.usbmodem3101
 ```
 
-工具会将 `assets/fonts/NotoSansSC.ttf` 和 `OFL.txt` 写入 TF 卡根目录，并校验 CRC32。看到两条 `verified` 后，将 `LYREBIRD_FONT_UPLOAD` 改回 `0`。此步骤只需执行一次，v1.0 与 v1.1 共用字体。
+工具会写入并校验 `assets/fonts/NotoSansSC.ttf` 与 `OFL.txt`。看到两条 `verified` 后，将 `LYREBIRD_FONT_UPLOAD` 改回 `0`。此步骤通常只需一次。
 
-#### 5. 配置 Wi-Fi 并烧录 v1.1
+### 5. 配置当前终端
 
 ```bash
 export PERCH_WIFI_SSID='你的路由器名称'
 export PERCH_WIFI_PASSWORD='你的路由器密码'
-./scripts/build-firmware.sh
+export MODELBEST_API_KEY='你的 ModelBest API Key'
+export PERCH_VOICE_REFERENCE='/path/to/authorized-voice.wav'
+export PERCH_VOICE_REFERENCE_TEXT='/path/to/authorized-voice.txt'
+```
+
+参考音必须是 WAV、最大 5 MiB；逐字稿为 UTF-8 文本。API Key、Wi-Fi 密码、参考音和逐字稿只放在本地环境或私有路径，**不要提交到仓库**。
+
+### 6. 构建并烧录
+
+```bash
+PERCH_RELEASE_VERSION=v1.2.0 ./scripts/build-firmware.sh
 .venv/bin/pio run -e waveshare-amoled-2-16 -t upload \
   --upload-port /dev/cu.usbmodem3101
 ```
 
-真实密码只通过当前终端环境变量注入，不写入仓库。若两个变量为空，固件会尝试使用开发板已经保存的路由器配置。
+发布构建脚本支持 `PERCH_RELEASE_VERSION`；不设置时仍使用 Git describe。仓库发布的合并镜像不应包含任何个人路由器凭据。
 
-进入下载模式：**按住 BOOT，重新插拔 USB 或重新上电，然后松开 BOOT**，选择 `USB JTAG/serial debug unit` 端口。正常使用设备时不要按住 BOOT。
+进入下载模式：按住 BOOT，重新插拔 USB 或重新上电，再松开 BOOT，选择 `USB JTAG/serial debug unit` 端口。
 
-#### 6. 启动 DJI 与局域网桥接
+### 7. 启动 UDP 桥接
 
-先确认 DJI 接收器的音频设备编号：
-
-```bash
-ffmpeg -f avfoundation -list_devices true -i ""
-```
-
-然后启动桥接：
+使用 MacBook 内置麦克风：
 
 ```bash
-PERCH_TRANSPORT=wifi PERCH_WIFI_HOST=perch.local PERCH_WIFI_PORT=8765 \
-PERCH_AUDIO_INPUT=dji PERCH_AVFOUNDATION_DEVICE=:0 \
-BIRDNET_APP_DATA="$PWD/.superpowers/birdnet-cache/models" \
-  .venv/bin/python tools/birdnet_bridge.py --listen --port /dev/cu.usbmodem3101
+PERCH_AUDIO_INPUT=mac \
+PERCH_TRANSPORT=udp \
+PERCH_WIFI_HOST=perch.local \
+PERCH_WIFI_PORT=8765 \
+.venv/bin/python -u tools/birdnet_bridge.py \
+  --listen --port /dev/cu.usbmodem3101
 ```
 
-- `PERCH_AVFOUNDATION_DEVICE` 按上一步看到的 `Wireless Mic Rx` 编号调整。
-- `PERCH_WIFI_HOST=perch.local` 使用 mDNS 自动发现；若电脑无法解析该名称，改为路由器分配给开发板的实际 IP，例如 `PERCH_WIFI_HOST=192.168.2.28`。
-- `--port` 在 Wi-Fi 模式下仅用于兼容原启动命令，不会访问 USB。
-- 路由器或连接暂时中断时宿主会自动重试；不传 `PERCH_TRANSPORT=wifi` 时仍保留原串口模式。
+- `perch.local` 无法解析时，将 `PERCH_WIFI_HOST` 改为开发板实际 IP。
+- UDP 模式不访问 `--port` 指定的 USB 串口，该参数仅为启动命令兼容保留。
+- 使用板载麦克风时省略 `PERCH_AUDIO_INPUT` 或设为 `device`。
+- 使用 DJI 时设为 `dji`；可用 `PERCH_AVFOUNDATION_DEVICE` 覆盖默认输入设备名称。
+- 默认 UDP 分包 1200 字节，每批最多 4 帧，ACK 超时 1 秒并最多重试 3 次；不是无校验裸 UDP。
 
-烧录完成后，ESP32 可拔掉 USB 并改电池供电，DJI 接收器继续连接 Mac。
+## 操作方式
 
-## v1.0：鸟叫合成器
-
-### 功能亮点
-
-- **2423 种鸟类**：包含 12724 个音节和 2442 首鸣唱，全部鸟名已中文化。
-- **群鸟合唱与单鸟模式**：开局自动轮换多种鸟类，也可以逐个选择品种。
-- **合唱 / 独奏**：单鸟位置支持四只鸟相互应答，或一只鸟连续鸣唱。
-- **中文界面**：标题、鸟名、音量、模式、暂停及关机提示均为简体中文。
-- **动态可视化**：星图轨迹随鸣叫包络变化，镜头跟随当前发声的鸟。
-- **本地合成**：声音不依赖网络，设备中不存放鸟叫音频样本。
-- **中文烧录页**：通过 Web Serial 安装固件，自动识别目标开发板。
-- **自动关机**：暂停约 60 秒后关闭音频、屏幕和电源。
-
-### 工作原理
-
-Lyrebird 不是录音播放器，而是物理建模合成器：
-
-1. 上游项目分析真实鸟叫，提取音高、时长、起音、声音强弱变化、颤音等参数。
-2. 原始录音只用于分析，不作为音频样本打包进设备。
-3. ESP32 使用 **Mindlin–Laje 鸟类鸣管振荡器**和音高跟踪声道模型，实时计算每一个音符。
-4. 调度器按照不同鸟类的鸣叫序列组织合唱、应答和独奏，并加入细微的音高、节奏和响度差异。
-
-本项目移植自 [sha5b/M5Stack-Lyrebird](https://github.com/sha5b/M5Stack-Lyrebird)，上游基线为 `9e213a6a8a26f7b67444b732f2d28b52a0f24a46`。本仓库针对 ESP32-S3 目标板重新适配显示、触摸、音频和电源驱动，不包含 M5Stack Fire、CoreS3 或 M5Unified。
-
-### v1.0 复现
-
-#### 1. 获取发布版本
-
-```bash
-git clone https://github.com/emwstudio/esp32-perch.git
-cd esp32-perch
-git checkout v1.0.0
-```
-
-稳定版：[v1.0.0 Release](https://github.com/emwstudio/esp32-perch/releases/tag/v1.0.0)。
-
-#### 2. 烧录固件
-
-使用中文 Web Serial 页面：
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-在 Chrome、Edge 或 Opera 中打开终端给出的本地地址，按页面提示安装。
-
-也可以用 esptool 直接烧录合并镜像：
-
-```bash
-esptool.py --chip esp32s3 write_flash 0x0 \
-  web/static/firmware/lyrebird-waveshare-amoled-2-16.bin
-```
-
-首次使用还需按 [写入中文字体](#4-写入中文字体) 完成一次字体安装。
-
-#### 3. 触摸操作
-
-屏幕底部从左到右是“上一只、模式、下一只”三个触摸区域：
-
-| 区域 | 短按 | 长按 |
-| --- | --- | --- |
-| 上一只（A） | 上一个位置 | 每次降低 2% 音量 |
-| 模式（B） | 单一鸟类时切换合唱 / 独奏 | 暂停 / 恢复 |
-| 下一只（C） | 下一个位置 | 每次提高 2% 音量 |
-
-共有 **2424 个循环位置**：第 1 位为群鸟合唱，第 2–2424 位各对应一种鸟。群鸟合唱位置短按“模式”无效。
-
-**v1.0 默认音量为 0%**，试听时请长按“下一只”逐步提高音量。暂停一分钟后设备会请求关机；若电源已经切断，下次冷启动回到群鸟合唱。
-
-## 硬件
-
-| 部件 | 型号 / 参数 |
+| 操作 | 行为 |
 | --- | --- |
-| 主控 | ESP32-S3R8，240 MHz，8 MB 八线 PSRAM，16 MB 闪存 |
-| 屏幕 | 2.16 英寸 CO5300 AMOLED，480 × 480，QSPI |
-| 触摸 | CST9220 电容触摸，I²C |
-| 音频 | ES8311 编解码器与扬声器功放，I²S / I²C |
-| 电源 | AXP2101 电源管理 |
-| 存储 | TF 卡，保存中文字体、许可证及按物种配对的贴纸/资料缓存 |
-| v1.1 外部输入 | DJI Mic Mini，USB 数字音频连接 Mac |
+| 雷达页第一次短按 `GPIO18` | 播放按键音并进入 `REC` |
+| 第二次短按 | 停止录音并进入 BirdNET；少于 3 秒显示 `SHORT REC` |
+| 录音达到 30 秒 | 自动停止并识别 |
+| 置信度低于 0.60 | 显示 `LOW CONF`，约 3 秒后返回待机 |
+| 识别成功 | 显示 `MiniCPM5 / VoxCPM2` 阶段，随后进入候鸟航班详情并自动播报一次 |
+| 详情页短按 | 重播当次塔台语音，不重新调用模型 |
+| 详情页长按约 1 秒 | 停止播放并返回雷达 |
 
-TF 使用 SPI2（SCK 2、MISO 3、MOSI 1、CS 41），AMOLED 使用 SPI3。TF 卡不用于存放鸟叫音频样本或 BirdNET 模型。
+每次新识别都会重新生成动态内容，并从 01–04 号阳台跑道中选择当次跑道，避免与上一场重复。所有进近数字均为仿真数据。
 
-## 从源码构建
+## 缓存与本地文件
 
-工具链固定为 pioarduino `55.03.311`（Arduino-ESP32 3.3.11 / IDF 5.5.5），需要 Python 3.10–3.14；Node.js 20 或更新版本用于烧录网页。
+### TF 卡
+
+- `/NotoSansSC.ttf`、`/OFL.txt`：中文字体与许可。
+- `/birds/<scientific>/`：中文名、贴纸、命名者与命名年份等身份资料。
+- `/media/tower.wav`：可选的固定通用塔台过渡提示音；缺失时只记录日志，不阻塞 BirdNET，宿主不会在启动时自动生成或上传。
+
+### Mac（默认均被 `.gitignore` 排除）
+
+- `.superpowers/birdnet-cache/`：模型、物种索引、贴纸缓存和全量预缓存报告。
+- `.superpowers/birdnet-cache/narrations/`：实际 VoxCPM2 文案及 `timings.jsonl` / `timings.csv`。
+- `.superpowers/birdnet-diagnostics/`：原始录音与 BirdNET 候选诊断。
+
+使用本地花叔贴纸仓库预缓存：
 
 ```bash
-python3.14 -m venv .venv
-.venv/bin/python -m pip install 'platformio==6.2.0'
-.venv/bin/python -m pip install \
-  'bitstring!=4.2.0,>=3.1.6' 'cryptography>=43.0.0' 'pyserial>=3.3' \
-  'reedsolo<1.8,>=1.5.3' 'PyYAML>=5.1' intelhex 'rich_click<2' 'click<9'
-.venv/bin/pio run -e waveshare-amoled-2-16
-.venv/bin/pio run -e waveshare-amoled-2-16 -t upload
+.venv/bin/python tools/precache_birds.py \
+  --source /path/to/huashu-bird-sticker \
+  --workers 4
 ```
 
-构建合并镜像和网页烧录清单：
-
-```bash
-./scripts/build-firmware.sh
-```
+工具支持断点复用、1–8 并发、CRC 与身份字段校验。Mac 全量缓存不代表 TF 已预先写入全部鸟种；TF 仍按实际识别到的鸟种首次写入。
 
 ## 构建与验证
 
 ```bash
-for test in tools/verify_*.py; do
-  .venv/bin/python "$test" || exit 1
+for test_file in tools/verify_*.py; do
+  .venv/bin/python "$test_file" || exit 1
 done
-./scripts/build-firmware.sh
+
+PERCH_RELEASE_VERSION=v1.2.0 ./scripts/build-firmware.sh
 
 cd web
+npm install
 npm run check
 npm run build
 ```
 
-当前验证覆盖：
+验证覆盖合成器、中文字体与排版、雷达状态、详情布局、BirdNET 候选、UDP/TCP 传输、缓存提交、MiniCPM 结构校验、VoxCPM2 流式解码、无线电效果与耗时统计。
 
-- 全部 12724 个音节的合成器校验、2423 个中文鸟名和物种映射。
-- 中文字体缓存、标题排版、雷达与结果页、按钮边框和触摸热区。
-- BirdNET 候选选择、手动起停、DJI 录音、长录音滑窗、缓存与结果帧。
-- TCP 连接、读写、失败重试、断开重连和路由器凭据注入。
-- 目标板的显示、触摸、实际鸟鸣、中文字体、CLI 刷写及 Web Serial 安装。
-- v1.1 已实测 Mac 与 ESP32 通过普通路由器局域网完成 `REC → TX → AI → RESULT` 和合成音播放。
+真实目标板已完成 BirdNET 识别、动态详情首播与当次重播；详细证据和未完成事项见 [验证记录](docs/birdnet-validation.md)，协议见 [BirdNET 与资源桥说明](docs/birdnet-protocol.md)。
 
-实机识别记录和限制见 [验证记录](docs/birdnet-validation.md)。
+## 已知限制
+
+- BirdNET 在 **Mac** 本地运行，不是 ESP32 端离线识别；MiniCPM 与 VoxCPM2 需要联网及 ModelBest 服务。
+- 鸟声识别可能受噪声、录音时长和素材质量影响，低置信度结果不会进入动态详情。
+- AI 路线是粗粒度区域参考，可能出错；不得当作科研记录或某只鸟的真实迁徙轨迹。
+- 每次实时生成都会产生等待时间；身份缓存命中不会跳过当次 MiniCPM/VoxCPM2。
+- 长时间运行后曾偶发按键音启动延迟，虽然后续完整流程已恢复正常，仍保留为稳定性观察项，不能视为永久根治。
+- 当前硬件适配仅面向 Waveshare ESP32-S3-Touch-AMOLED-2.16，不包含 M5Stack Fire、CoreS3 或 M5Unified。
+
+## 系列版本
+
+| 版本 | 主要功能 | 素材与发布 |
+| --- | --- | --- |
+| **v1.2** | 候鸟雷达、MiniCPM 动态航线、杭州阳台塔台、VoxCPM2 流式播报 | 效果图与 Demo 待补充 |
+| **v1.1** | BirdNET 听声识鸟、中文资料与贴纸、Lyrebird 合成音 | [效果图](docs/assets/perch-v1.1-radar.jpg) · [GIF](docs/demo-v1.1.gif) · [视频](docs/demo-v1.1.mp4) · [发布](https://github.com/emwstudio/esp32-perch/releases/tag/v1.1.0) |
+| **v1.0** | 2423 种鸟叫物理建模合成、中文触摸界面、合唱与独奏 | [GIF](docs/demo.gif) · [视频](docs/demo.mp4) · [发布](https://github.com/emwstudio/esp32-perch/releases/tag/v1.0.0) |
 
 ## 目录结构
 
 ```text
-assets/                 字体、许可证、合成器校准数据
-docs/                   Demo、效果图、协议与验证记录
-include/                鸟类、中文鸟名、显示、网络及板级配置
-src/                    合成器、调度、雷达、结果页和硬件驱动
-tools/                  数据生成、资源桥、字体写入、预览与验证工具
+assets/                 字体、许可、嵌入式按键音与世界底图
+docs/                   版本素材、协议与验证记录
+include/                应用、缓存、音频、网络与界面接口
+src/                    ESP32 固件、雷达、详情页和硬件驱动
+tools/                  BirdNET 桥接、模型客户端、资源工具与验证脚本
 web/                    中文 Web Serial 烧录页
+scripts/                固件构建与发布镜像打包
 partitions.csv          应用分区
 platformio.ini          目标板构建配置
 ```
 
 主要模块：
 
-- `src/syrinx.cpp`、`src/chorus.cpp`：鸣管合成器与鸣叫调度。
-- `src/app_birdnet.cpp`：v1.1 手动起停和 `REC → TX → AI → RESULT` 状态机。
-- `src/radar_ui.cpp`、`src/result_ui.cpp`：雷达与识别结果界面。
-- `src/birdnet_link.cpp`、`tools/wifi_serial.py`：PBRD 帧与 TCP/串口传输。
-- `tools/birdnet_bridge.py`：BirdNET、DJI 录音、候选匹配、缓存与结果分发。
-- `tools/wifi_build_config.py`：在构建时注入 Wi-Fi 凭据，避免写入源码。
-- `src/ui.cpp`、`src/chinese_text.cpp`：中文界面、字体宽度与抗锯齿渲染。
-- `src/display.cpp`、`src/galaxy.cpp`：AMOLED 驱动与动态星图。
-- `src/audio_es8311.cpp`：22.05 kHz 立体声 PCM 音频任务。
-- `src/font_receiver.cpp`、`tools/push_font.py`：通过 USB 安全写入字体。
-
-修改鸟类数据后，重新生成并检查：
-
-```bash
-python3 tools/generate_bird_names.py
-python3 tools/verify_bird_names.py
-python3 tools/generate_species_map.py
-python3 tools/verify_species_map.py
-```
+- `src/app_birdnet.cpp`：按键、录音、识别和详情状态机。
+- `src/radar_ui.cpp`：程序化雷达与阶段反馈。
+- `src/detail_player.cpp`、`src/bird_detail_ui.cpp`：候鸟航班详情、首播与重播。
+- `src/birdnet_link.cpp`、`tools/udp_serial.py`：PBRD 帧、UDP ACK、重传与 CRC。
+- `tools/birdnet_bridge.py`：BirdNET、录音、缓存、模型调度与流式发送。
+- `tools/modelbest_clients.py`：MiniCPM 资料/文案与 VoxCPM2 语音客户端。
+- `tools/live_timing.py`：真实场次分阶段耗时记录。
+- `src/audio_es8311.cpp`、`src/radio_effect.cpp`：PCM 输出与塔台无线电效果。
 
 ## 许可证与致谢
 
-原项目：**[Lyrebird](https://github.com/sha5b/Lyrebird)**，作者 **Shahab Nedaei · variable.gallery**。
+原项目：**[Lyrebird](https://github.com/sha5b/Lyrebird)**，作者 **Shahab Nedaei · variable.gallery**。硬件版本移植自 [sha5b/M5Stack-Lyrebird](https://github.com/sha5b/M5Stack-Lyrebird)。
 
-本项目的移植和修改遵循原项目的 **CC BY-NC-SA 4.0（非商业使用）**许可证。鸟类数据、原始录音来源及第三方依赖分别遵循各自许可证：
+本项目的移植和修改遵循原项目 **CC BY-NC-SA 4.0（非商业使用）**。第三方资源分别遵循各自条款：
 
-- 原始录音来自 xeno-canto 和 iNaturalist，本仓库不分发这些音频。
-- 鸟贴纸来自 [huashu-bird-sticker（花叔）](https://github.com/alchaincyf/huashu-bird-sticker)，按 **CC BY 4.0** 使用并保留署名；数据及第三方材料按各自条款处理。
-- 中文资料使用 AviList（CC BY 4.0）、AVONET（CC BY 4.0）、IOC World Bird List（CC BY 3.0）及项目说明中列明的其他来源。
+- 鸟贴纸来自 [huashu-bird-sticker（花叔）](https://github.com/alchaincyf/huashu-bird-sticker)，按 **CC BY 4.0** 使用并保留署名。
+- 原始分析录音来自 xeno-canto 和 iNaturalist，本仓库不分发这些录音。
+- 中文鸟名与资料使用 IOC World Bird List、AviList、AVONET 等来源，各自遵循对应许可。
 - 中文字体使用 Noto Sans SC，并附 OFL 许可证。
-- 中文鸟名主要来自 IOC World Bird List 多语言名录（CC BY 3.0），辅以 AviList 编译数据（CC BY 4.0）及 12 条旧学名人工核对修正。
-- BirdNET 模型、BirdNET Analyzer 及其标签遵循各自上游条款。
-- ES8311 驱动保留 Apache-2.0 声明。
-- Arduino_GFX、SensorLib 和 XPowersLib 保留各自上游许可证。
-
-更详细的移植记录、验证数据和待办事项见 [HANDOFF.md](HANDOFF.md)。
+- 世界底图使用 Natural Earth 公共领域数据，详见 [地图资源与许可](assets/bird-maps/README.md)。
+- BirdNET 模型、BirdNET Analyzer 及标签遵循各自上游条款。
+- MiniCPM 与 VoxCPM2 通过 ModelBest API 使用；声音克隆参考音必须由调用方确认授权，本仓库不分发参考音。
+- ES8311 驱动保留 Apache-2.0 声明；Arduino_GFX、SensorLib、XPowersLib 等保留各自许可证。

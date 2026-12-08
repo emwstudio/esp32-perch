@@ -15,13 +15,16 @@
 
 void setup() {
     Serial.setRxBufferSize(4096);
+#if LYREBIRD_RADAR_PREVIEW
+    Serial.begin(460800);
+#else
     Serial.begin(115200);
+#endif
     Serial.println("Lyrebird + BirdNET starting on Waveshare ESP32-S3-Touch-AMOLED-2.16");
 
     if (!boardDisplayBegin()) Serial.println("display: CO5300 init failed");
     if (!boardPowerBegin()) Serial.println("power: AXP2101 not found; shutdown disabled");
 
-    buttonsBegin();
     chineseTextBegin();
 #if LYREBIRD_FONT_UPLOAD
     fontReceiverRun();
