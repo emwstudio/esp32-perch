@@ -10,9 +10,9 @@ PERCH 是一个基于 **ESP32-S3 + 2.16 英寸 AMOLED** 的鸟类互动项目。
 
 ## Demo 视频
 
-[![PERCH v1.2 实机演示封面](docs/assets/perch-v1.2-detail.jpg)](docs/demo-v1.2.mp4)
+[![PERCH v1.2 实机演示 GIF](docs/demo-v1.2.gif)](docs/demo-v1.2.mp4)
 
-**[观看 PERCH v1.2 实机 Demo（4K，约 28.6 秒，含声音）](docs/demo-v1.2.mp4)**。演示包含按键录音、BirdNET 识别、候鸟航班详情与 VoxCPM2 塔台播报。
+**[点击动画观看完整 V1.2 Demo（4K，约 28.6 秒，含声音）](docs/demo-v1.2.mp4)**。GIF 仅用于静音预览，完整流程包含按键录音、BirdNET 识别、候鸟航班详情与 VoxCPM2 塔台播报。
 
 视频讲解账号：[B 站](https://space.bilibili.com/492428186) · [YouTube](https://www.youtube.com/@emw_studio) · [X](https://x.com/emwstudio)
 
@@ -207,7 +207,7 @@ npm run build
 
 | 版本 | 主要功能 | 素材与发布 |
 | --- | --- | --- |
-| **v1.2** | 候鸟雷达、MiniCPM 动态航线、杭州阳台塔台、VoxCPM2 流式播报 | [效果图](docs/assets/perch-v1.2-detail.jpg) · [Demo 视频](docs/demo-v1.2.mp4) |
+| **v1.2** | 候鸟雷达、MiniCPM 动态航线、杭州阳台塔台、VoxCPM2 流式播报 | [效果图](docs/assets/perch-v1.2-detail.jpg) · [GIF 预览](docs/demo-v1.2.gif) · [Demo 视频](docs/demo-v1.2.mp4) |
 | **v1.1** | BirdNET 听声识鸟、中文资料与贴纸、Lyrebird 合成音 | [效果图](docs/assets/perch-v1.1-radar.jpg) · [GIF](docs/demo-v1.1.gif) · [视频](docs/demo-v1.1.mp4) · [发布](https://github.com/emwstudio/esp32-perch/releases/tag/v1.1.0) |
 | **v1.0** | 2423 种鸟叫物理建模合成、中文触摸界面、合唱与独奏 | [GIF](docs/demo.gif) · [视频](docs/demo.mp4) · [发布](https://github.com/emwstudio/esp32-perch/releases/tag/v1.0.0) |
 
